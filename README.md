@@ -1,6 +1,6 @@
 # eNSP MCP
 
-[![Tests](https://github.com/Heaxu/ensp-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/Heaxu/ensp-mcp/actions/workflows/tests.yml)
+[![Tests](https://github.com/kungco/ensp-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/kungco/ensp-mcp/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 给华为 eNSP 用的一站式 MCP：**搭拓扑**和**配设备**在同一个工具集里完成。
@@ -36,7 +36,7 @@ lab devices through their console ports.
 匹配的 VirtualBox、模板机或设备镜像。仓库不提供这些厂商软件。
 
 ```powershell
-git clone https://github.com/Heaxu/ensp-mcp.git
+git clone https://github.com/kungco/ensp-mcp.git
 cd ensp-mcp
 python -m pip install -e .
 ```
@@ -262,6 +262,9 @@ python examples/e2e_lab.py run --directory ./work/e2e-lab
 及 eNSP 官方没有隶属或授权关系。Huawei、eNSP 及相关产品名称归各自权利人
 所有。
 
+本仓库基于上游项目 [Heaxu/ensp-mcp](https://github.com/Heaxu/ensp-mcp) 继续维护，
+保留原项目的版权和 MIT 许可声明。
+
 仓库不包含 eNSP、VirtualBox、USG6000V/SVRP 镜像或其他厂商软件。请从合法
 来源自行取得所需软件和镜像，并遵守相应许可。问题和改进建议可提交到
-[GitHub Issues](https://github.com/Heaxu/ensp-mcp/issues)。
+[GitHub Issues](https://github.com/kungco/ensp-mcp/issues)。
