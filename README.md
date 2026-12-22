@@ -12,7 +12,8 @@ lab devices through their console ports.
 关机状态轮询和 eNSP GUI 权限模式说明，并保留 eNSP/VirtualBox/镜像启动前诊断、
 原生分区背景框和文字避让。
 详见 [更新记录](CHANGELOG.md) 与
-[开发及验收说明](docs/DEVELOPMENT.md)。
+[开发及验收说明](docs/DEVELOPMENT.md) 以及
+[管理员模式运行验收记录](docs/ADMIN_RUNTIME_VALIDATION.md)。
 
 拓扑侧全是离线的文件操作，不用开 eNSP；设备侧走 eNSP 的 console 端口，
 要求 eNSP 已启动、目标设备已开机。
