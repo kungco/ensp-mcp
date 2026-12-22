@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.3.0 — 2026-09-10
+
+- 新增 `topo_cards`，查询 card 格式设备的槽位、板卡类型、端口总数和占用数。
+- 修正 `topo_cards` 对 NE40E 等非 GE 板卡接口前缀的占用统计。
+- `virtualbox_power stop` 在 ACPI 请求后轮询实际电源状态，超时仍运行时返回明确的 `hint`。
+- 文档补充 eNSP GUI 的 `RUNASINVOKER` 交互模式和管理员运行时注意事项。
+- 更新版本号、README 工具清单和 CI 质量检查。
+
 ## 1.2.0 — 2026-09-09
 
 - 新增 `environment_check` MCP 工具；`doctor` 同步检查 eNSP 安装、VirtualBox 真实版本、硬件虚拟化、Hyper-V/VBS 冲突、Host-Only 网卡、失效磁盘、AR/WLAN 基机、SVRP 和 USG6000V 镜像及注册字段。

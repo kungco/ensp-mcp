@@ -9,17 +9,19 @@ from __future__ import annotations
 import json
 import os
 import asyncio
+import copy
 import functools
 import ipaddress
 import re
 import threading
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from . import annotations, catalog, console, doctor, export, layout, render, validate, xmlio
-from .topo import Topology, TopologyError
+from . import annotations, catalog, console, doctor, export, layout, power, render, validate, xmlio
+from .topo import Topology, TopologyError, card_inventory
 
 pool = console.ConsolePool()
 
@@ -34,6 +36,8 @@ async def _lifespan(app):
 
 mcp = FastMCP("eNSP MCP", lifespan=_lifespan)
 _file_lock = threading.RLock()
+_environment_cache: dict[tuple, tuple[float, dict]] = {}
+_ENVIRONMENT_CACHE_TTL = 15.0
 
 
 def _serialised(function):
@@ -72,6 +76,7 @@ def _save(topo: Topology, path: str) -> None:
     global _last_topo
     topo.save(path)
     _last_topo = os.path.abspath(path)
+    _clear_environment_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +276,163 @@ def topo_add_devices(path: str, devices: list[dict]) -> str:
                     advisories.append(policy)
         _save(topo, path)
         return _ok(added=added, deviceCount=len(topo.devices), advisories=advisories)
+    except (TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
+        return _err(str(exc))
+
+
+def _card_index(entry: dict, key: str) -> int:
+    return _validated_card_index(entry.get(key), key)
+
+
+def _validated_card_index(value: object, key: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise TopologyError(f"{key} 必须是非负整数。")
+    return value
+
+
+def _card_source(inventory: list[dict], entry: dict) -> dict | None:
+    source_slot = entry.get("fromSlotIndex")
+    source_card = entry.get("fromCardIndex")
+    if source_slot is None and source_card is None:
+        return None
+    if source_slot is None or source_card is None:
+        raise TopologyError("fromSlotIndex 和 fromCardIndex 必须同时提供。")
+    source_key = (
+        _validated_card_index(source_slot, "fromSlotIndex"),
+        _validated_card_index(source_card, "fromCardIndex"),
+    )
+    for item in inventory:
+        if (item["slotIndex"], item["cardIndex"]) == source_key:
+            return item
+    raise TopologyError(
+        f"找不到要复制的板卡 slotIndex={source_key[0]}, cardIndex={source_key[1]}。"
+    )
+
+
+@mcp.tool()
+@_serialised
+def topo_add_cards(path: str, devices: list[dict]) -> str:
+    """给 card 格式设备添加板卡，并同步生成接口 XML。
+
+    Args:
+        path: .topo 文件路径。
+        devices: 设备列表，每项包含 device 和 cards。cards 每项包含
+            slotIndex、cardIndex、type、portCount，可选 category（默认 Ethernet）。
+            也可以用 fromSlotIndex/fromCardIndex 复制该设备已有板卡的类型和端口数。
+
+        例如给 CE6800 增加一块 20 口 GE 板卡：
+        [{"device":"CE1","cards":[{"slotIndex":2,"cardIndex":0,
+          "type":"GE","portCount":20}]}]
+    """
+    try:
+        topo = _load(path)
+        if not isinstance(devices, list) or not devices:
+            return _err("devices 不能为空。")
+        added = []
+        for entry in devices:
+            if not isinstance(entry, dict) or not isinstance(entry.get("device"), str) or not entry["device"].strip():
+                return _err(f"每一项都要有非空 device 字段，收到 {entry!r}")
+            cards = entry.get("cards")
+            if not isinstance(cards, list) or not cards:
+                return _err(f"{entry['device']} 的 cards 不能为空。")
+            inventory = card_inventory(topo.find(entry["device"]))
+            for card in cards:
+                if not isinstance(card, dict):
+                    return _err(f"板卡项必须是对象，收到 {card!r}")
+                slot_index = _card_index(card, "slotIndex")
+                card_index = _card_index(card, "cardIndex")
+                source = _card_source(inventory, card)
+                kind = card.get("type", source["type"] if source else "")
+                category = card.get("category", source["category"] if source else "Ethernet")
+                port_count = card.get("portCount", source["portCount"] if source else None)
+                if port_count is None:
+                    return _err("portCount 未提供时必须指定 fromSlotIndex 和 fromCardIndex。")
+                added.append(topo.add_card(entry["device"], slot_index, card_index, category, kind, port_count))
+                inventory = card_inventory(topo.find(entry["device"]))
+        _save(topo, path)
+        return _ok(added=added, deviceCount=len(topo.devices), linkCount=len(topo.links))
+    except (TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
+        return _err(str(exc))
+
+
+@mcp.tool()
+@_serialised
+def topo_remove_cards(path: str, devices: list[dict]) -> str:
+    """删除 card 格式设备的板卡。
+
+    Args:
+        path: .topo 文件路径。
+        devices: 设备列表，每项包含 device 和 cards。cards 每项包含
+            slotIndex、cardIndex。板卡仍有链路或已经是最后一块板卡时拒绝删除。
+    """
+    try:
+        topo = _load(path)
+        if not isinstance(devices, list) or not devices:
+            return _err("devices 不能为空。")
+        removed = []
+        for entry in devices:
+            if not isinstance(entry, dict) or not isinstance(entry.get("device"), str) or not entry["device"].strip():
+                return _err(f"每一项都要有非空 device 字段，收到 {entry!r}")
+            cards = entry.get("cards")
+            if not isinstance(cards, list) or not cards:
+                return _err(f"{entry['device']} 的 cards 不能为空。")
+            for card in cards:
+                if not isinstance(card, dict):
+                    return _err(f"板卡项必须是对象，收到 {card!r}")
+                removed.append(
+                    topo.remove_card(
+                        entry["device"],
+                        _card_index(card, "slotIndex"),
+                        _card_index(card, "cardIndex"),
+                    )
+                )
+        _save(topo, path)
+        return _ok(removed=removed, deviceCount=len(topo.devices), linkCount=len(topo.links))
+    except (TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
+        return _err(str(exc))
+
+
+@mcp.tool()
+@_serialised
+def topo_cards(path: str, device: str = "") -> str:
+    """查询 card 格式设备的板卡清单和端口占用情况。
+
+    Args:
+        path: .topo 文件路径。
+        device: 可选设备名。省略时返回拓扑中所有 card 格式设备。
+    """
+    try:
+        topo = _load(path)
+        selected = [topo.find(device)] if device.strip() else topo.devices
+        records = []
+        for item in selected:
+            if item.spec.slot_format != "card":
+                if device.strip():
+                    return _err(f"{item.name}（{item.model}）不是 card 格式设备。")
+                continue
+            used = topo.used_ports(item.dev_id)
+            cards = card_inventory(item)
+            for card in cards:
+                prefix = (
+                    f"{catalog.interface_full_prefix(card['type'])}"
+                    f"{card['slotIndex']}/{card['cardIndex']}/"
+                )
+                card["portsUsed"] = sum(
+                    1 for port in item.spec.ports
+                    if port.name.startswith(prefix) and port.index in used
+                )
+                card["portsFree"] = card["portCount"] - card["portsUsed"]
+            records.append(
+                {
+                    "name": item.name,
+                    "model": item.model,
+                    "cards": cards,
+                    "portsTotal": item.spec.port_count,
+                    "portsUsed": len(used),
+                    "portsFree": item.spec.port_count - len(used),
+                }
+            )
+        return _ok(path=os.path.abspath(path), devices=records, deviceCount=len(records))
     except (TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
         return _err(str(exc))
 
@@ -475,7 +637,7 @@ def topo_render(path: str, out_path: str = "", scale: float = 1.0, show_ports: b
 @mcp.tool()
 @_serialised
 def environment_check(
-    path: str = "", models: list[str] | None = None, ensp_home: str = ""
+    path: str = "", models: list[str] | None = None, ensp_home: str = "", refresh: bool = False
 ) -> str:
     """只读检查 eNSP、VirtualBox、模板机和设备镜像，不启动或修改任何虚拟机。
 
@@ -488,6 +650,7 @@ def environment_check(
         models: 可选的计划型号列表；还没创建拓扑时可先检查，例如
             ["AR2220", "USG5500"]。与 path 同时给出时合并检查。
         ensp_home: 可选的 eNSP 安装目录；省略时从环境、注册表和常见目录查找。
+        refresh: 是否忽略最近 15 秒的诊断缓存，默认 false。
     """
     try:
         if models is not None and not isinstance(models, list):
@@ -496,7 +659,19 @@ def environment_check(
             not isinstance(model, str) or not model.strip() for model in models
         ):
             return _err("models 中每一项都必须是非空型号名称。")
-        return _dump(doctor.inspect_environment(path, ensp_home, models))
+        key = _environment_cache_key(path, models, ensp_home)
+        now = time.monotonic()
+        cached = _environment_cache.get(key)
+        if not refresh and cached and now - cached[0] < _ENVIRONMENT_CACHE_TTL:
+            result = copy.deepcopy(cached[1])
+            result["cached"] = True
+            result["cacheAgeSeconds"] = round(now - cached[0], 3)
+            return _dump(result)
+        result = doctor.inspect_environment(path, ensp_home, models)
+        _environment_cache[key] = (now, copy.deepcopy(result))
+        result["cached"] = False
+        result["cacheAgeSeconds"] = 0.0
+        return _dump(result)
     except (TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
         return _err(str(exc))
 
@@ -566,6 +741,22 @@ def _failure(exc: Exception) -> str:
     if isinstance(exc, console.ConsoleError) and exc.partial_output:
         payload["partialOutput"] = exc.partial_output
     return _err(str(exc), **payload)
+
+
+def _environment_cache_key(path: str, models: list[str] | None, ensp_home: str) -> tuple:
+    """Return a key that changes when the inspected topology changes."""
+    topology_marker: tuple | None = None
+    if path:
+        try:
+            stat = os.stat(path)
+            topology_marker = (os.path.normcase(os.path.abspath(path)), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            topology_marker = (os.path.normcase(os.path.abspath(path)), None, None)
+    return (topology_marker, tuple(models or ()), os.path.normcase(os.path.abspath(ensp_home)) if ensp_home else "")
+
+
+def _clear_environment_cache() -> None:
+    _environment_cache.clear()
 
 
 @asynccontextmanager
@@ -796,6 +987,115 @@ async def device_sessions(action: str = "list", target: str = "", host: str = "1
         return _err("action 只能是 list / close / close_all。")
     except (console.ConsoleError, ValueError, OSError) as exc:
         return _failure(exc)
+
+
+@mcp.tool()
+async def topo_power(
+    path: str,
+    action: str = "status",
+    devices: list[str] | None = None,
+    host: str = "127.0.0.1",
+) -> str:
+    """管理拓扑中的设备电源意图，并检查 console 是否可达。
+
+    action 为 start、stop 或 status。start/stop 会把目标设备的 bootmode 写成
+    eNSP 使用的 1/0，并保存拓扑。eNSP 需要重新加载拓扑后按这个意图启动设备。
+    stop 还会关闭 MCP 自己保持的 console 会话。status 只读检查 console TCP
+    端口，不会启动虚拟机。eNSP 没有公开的本地电源控制 API，因此该工具不会
+    强行终止 eNSP_VBoxServer 或 VirtualBox 进程。
+    """
+    try:
+        if action not in {"start", "stop", "status"}:
+            return _err("action 只能是 start / stop / status。")
+        if not isinstance(host, str) or not host.strip() or any(ord(c) < 33 for c in host):
+            return _err("host 必须是有效的主机名或 IP 地址。")
+        topo = _load(path)
+        selected = topo.devices if devices is None else [topo.find(name) for name in devices]
+        if not selected:
+            return _err("devices 不能为空，或拓扑中没有设备。")
+        records = []
+        changed = 0
+        for device in selected:
+            record = {
+                "name": device.name,
+                "model": device.model,
+                "consolePort": device.com_port or None,
+                "bootmode": device.bootmode,
+            }
+            if action == "start":
+                if device.model == "Cloud":
+                    record["warning"] = "Cloud 没有可启动的 console，仍保留关闭状态。"
+                elif device.bootmode != "1":
+                    device.bootmode = "1"
+                    changed += 1
+                record["bootmode"] = device.bootmode
+                record["state"] = "start_requested"
+            elif action == "stop":
+                if device.bootmode != "0":
+                    device.bootmode = "0"
+                    changed += 1
+                if device.com_port:
+                    record["sessionClosed"] = await pool.close(device.com_port, host)
+                record["bootmode"] = device.bootmode
+                record["state"] = "stop_requested"
+            else:
+                record["state"] = "unknown"
+                if device.com_port:
+                    try:
+                        reader, writer = await asyncio.wait_for(
+                            asyncio.open_connection(host, device.com_port), timeout=1.0
+                        )
+                        writer.close()
+                        await writer.wait_closed()
+                        record["consoleReachable"] = True
+                        record["state"] = "running"
+                    except (OSError, asyncio.TimeoutError):
+                        record["consoleReachable"] = False
+                        record["state"] = "stopped_or_starting"
+                else:
+                    record["consoleReachable"] = None
+                    record["state"] = "not_applicable"
+            records.append(record)
+        if action in {"start", "stop"} and changed:
+            _save(topo, path)
+        return _ok(
+            action=action,
+            path=os.path.abspath(path),
+            changed=changed,
+            devices=records,
+            note="启动/停止意图已写入拓扑。请在 eNSP 中重新加载拓扑并执行对应的启动或停止操作。",
+        )
+    except (TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
+        return _failure(exc)
+
+
+@mcp.tool()
+def virtualbox_power(
+    action: str = "status",
+    vm_names: list[str] | None = None,
+    name_prefix: str = "",
+    timeout: float = 45.0,
+) -> str:
+    """直接控制已注册的 VirtualBox 虚拟设备。
+
+    action 为 status、start、stop 或 hard_stop。start 使用 headless 模式，
+    stop 发送 ACPI 关机信号，hard_stop 执行强制断电。status 不指定目标时
+    列出所有非模板虚拟机，其他操作必须提供 vm_names 或 name_prefix。
+    返回值含 stateBefore 和 stateAfter，便于区分命令已发送与电源状态已改变。
+    eNSP 的 *_Base 基机模板始终拒绝操作。
+    这项控制面向已经由 eNSP 注册的克隆机，不能替代 eNSP 为 AR/WLAN/SVRP
+    动态创建克隆机的流程。
+    """
+    try:
+        if vm_names is not None and (
+            not isinstance(vm_names, list)
+            or not vm_names
+            or any(not isinstance(name, str) or not name.strip() for name in vm_names)
+        ):
+            return _err("vm_names 必须是非空虚拟机名称列表。")
+        return _ok(**power.power(action, vm_names, name_prefix, timeout))
+    except (power.PowerError, ValueError, OSError) as exc:
+        return _err(str(exc), code="virtualbox_power_failed")
 
 
 def main() -> None:

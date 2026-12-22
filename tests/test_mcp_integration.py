@@ -84,7 +84,7 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=20)) as client:
                         await client.initialize()
                         tools = await client.list_tools()
-                        self.assertEqual(len(tools.tools), 16)
+                        self.assertEqual(len(tools.tools), 21)
                         self.assertIn("environment_check", {tool.name for tool in tools.tools})
                         for tool in tools.tools:
                             if tool.name in ('device_exec', 'device_push_config', 'device_fetch_config', 'device_probe'):
@@ -109,6 +109,10 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         await call('topo_layout', {'path':topo})
                         await call('topo_validate', {'path':topo})
                         self.assertEqual((await call('topo_inspect', {'path':topo}))['linkCount'], 1)
+                        powered = await call('topo_power', {'path':topo, 'action':'start'})
+                        self.assertEqual(powered['changed'], 2)
+                        stopped = await call('topo_power', {'path':topo, 'action':'stop'})
+                        self.assertEqual(stopped['changed'], 2)
                         await call('topo_render', {'path':topo})
                         for fmt in ('mermaid', 'drawio', 'csv'):
                             await call('topo_export', {'path':topo, 'format':fmt})
@@ -134,6 +138,13 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         await call('device_exec', {**auth, 'commands':['display version']})
                         await call('device_sessions', {'action':'close_all'})
                         await call('topo_remove', {'path':topo, 'devices':['PC1']})
+                        cards_topo = str(Path(directory) / 'cards.topo')
+                        await call('topo_create', {'path':cards_topo})
+                        await call('topo_add_devices', {'path':cards_topo, 'devices':[{'model':'CE6800','name':'CE1'}]})
+                        added_cards = await call('topo_add_cards', {'path':cards_topo, 'devices':[{'device':'CE1','cards':[{'slotIndex':2,'cardIndex':0,'type':'GE','portCount':2}]}]})
+                        self.assertEqual(added_cards['added'][0]['portCount'], 2)
+                        removed_cards = await call('topo_remove_cards', {'path':cards_topo, 'devices':[{'device':'CE1','cards':[{'slotIndex':2,'cardIndex':0}]}]})
+                        self.assertEqual(removed_cards['removed'][0]['slotIndex'], 2)
         finally:
             for writer in list(fixture.clients):
                 writer.close()

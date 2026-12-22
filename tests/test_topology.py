@@ -101,6 +101,94 @@ class TopologyTests(unittest.TestCase):
         topo.save(self.path)
         self.assertEqual(xmlio.parse(self.path).find('./devices/dev/slot/interface').get('slotIndex'), '3')
 
+    def test_add_and_remove_cards_preserves_links_and_rejects_used_card(self):
+        self.tool('topo_create', path=self.path)
+        self.tool('topo_add_devices', path=self.path, devices=[
+            {'model': 'CE6800', 'name': 'CE1'},
+            {'model': 'PC', 'name': 'PC1'},
+        ])
+        added = self.tool('topo_add_cards', path=self.path, devices=[{
+            'device': 'CE1',
+            'cards': [{'slotIndex': 2, 'cardIndex': 0, 'type': 'GE', 'portCount': 2}],
+        }])
+        self.assertEqual(added['added'][0]['portCount'], 2)
+        self.tool('topo_connect', path=self.path, links=[{
+            'from': 'CE1', 'to': 'PC1', 'fromPort': 'GE2/0/0',
+        }])
+        blocked = json.loads(server.topo_remove_cards(self.path, devices=[{
+            'device': 'CE1', 'cards': [{'slotIndex': 2, 'cardIndex': 0}],
+        }]))
+        self.assertFalse(blocked['ok'])
+        self.assertIn('已连线', blocked['error'])
+        self.tool('topo_remove', path=self.path, links=[{'from': 'CE1', 'to': 'PC1'}])
+        removed = self.tool('topo_remove_cards', path=self.path, devices=[{
+            'device': 'CE1', 'cards': [{'slotIndex': 2, 'cardIndex': 0}],
+        }])
+        self.assertEqual(removed['removed'][0]['slotIndex'], 2)
+        inspected = self.tool('topo_inspect', path=self.path)
+        self.assertEqual(inspected['devices'][0]['cards'], [{
+            'slotIndex': 1, 'cardIndex': 0, 'category': 'Ethernet', 'type': 'GE', 'portCount': 20,
+        }])
+
+    def test_topo_cards_reports_inventory_and_usage(self):
+        self.tool('topo_create', path=self.path)
+        self.tool('topo_add_devices', path=self.path, devices=[
+            {'model': 'CE6800', 'name': 'CE1'},
+            {'model': 'PC', 'name': 'PC1'},
+        ])
+        self.tool('topo_add_cards', path=self.path, devices=[{
+            'device': 'CE1',
+            'cards': [{'slotIndex': 2, 'cardIndex': 0, 'type': 'GE', 'portCount': 2}],
+        }])
+        self.tool('topo_connect', path=self.path, links=[{
+            'from': 'CE1', 'to': 'PC1', 'fromPort': 'GigabitEthernet2/0/0',
+        }])
+        result = self.tool('topo_cards', path=self.path, device='CE1')
+        self.assertEqual(result['deviceCount'], 1)
+        self.assertEqual(result['devices'][0]['portsUsed'], 1)
+        slot2 = result['devices'][0]['cards'][1]
+        self.assertEqual(slot2['slotIndex'], 2)
+        self.assertEqual(slot2['portsUsed'], 1)
+        self.assertEqual(slot2['portsFree'], 1)
+
+    def test_topo_cards_supports_ne40e_and_skips_legacy_devices(self):
+        self.tool('topo_create', path=self.path)
+        self.tool('topo_add_devices', path=self.path, devices=[
+            {'model': 'NE40E', 'name': 'NE1'},
+            {'model': 'S5700', 'name': 'SW1'},
+            {'model': 'PC', 'name': 'PC1'},
+        ])
+        self.tool('topo_connect', path=self.path, links=[{
+            'from': 'NE1', 'to': 'PC1', 'fromPort': 'Ethernet1/0/0',
+        }])
+        result = self.tool('topo_cards', path=self.path)
+        self.assertEqual([item['name'] for item in result['devices']], ['NE1'])
+        self.assertEqual(result['devices'][0]['cards'][0]['portsUsed'], 1)
+        legacy = json.loads(server.topo_cards(self.path, device='SW1'))
+        self.assertFalse(legacy['ok'])
+        self.assertIn('不是 card 格式设备', legacy['error'])
+
+    def test_remove_middle_card_reindexes_later_link(self):
+        topo = Topology()
+        topo.add_device('CE6800', name='CE1')
+        topo.add_device('PC', name='PC1')
+        topo.save(self.path)
+        self.tool('topo_add_cards', path=self.path, devices=[{
+            'device': 'CE1',
+            'cards': [
+                {'slotIndex': 2, 'cardIndex': 0, 'type': 'GE', 'portCount': 2},
+                {'slotIndex': 3, 'cardIndex': 0, 'type': 'GE', 'portCount': 2},
+            ],
+        }])
+        self.tool('topo_connect', path=self.path, links=[{
+            'from': 'CE1', 'to': 'PC1', 'fromPort': 'GE3/0/1',
+        }])
+        self.tool('topo_remove_cards', path=self.path, devices=[{
+            'device': 'CE1', 'cards': [{'slotIndex': 2, 'cardIndex': 0}],
+        }])
+        link = self.tool('topo_inspect', path=self.path)['links'][0]
+        self.assertEqual(link['fromPort'], 'GigabitEthernet3/0/1')
+
     def test_multiple_interface_pairs_not_lost(self):
         topo = self.make()
         topo.connect('R1', 'Core-1')

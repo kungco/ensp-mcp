@@ -189,6 +189,61 @@ class TopologyError(ValueError):
     """拓扑操作失败，消息里带上可行的取值。"""
 
 
+def _card_element(device: Device, materialize: bool = False) -> ET.Element:
+    element = device._element
+    if element is None:
+        element = device.to_element()
+        if materialize:
+            device._element = element
+    return element
+
+
+def _card_interfaces(device: Device) -> list[tuple[ET.Element, ET.Element, tuple[int, int], int]]:
+    """Return card XML nodes with their flattened topology port index."""
+    element = _card_element(device)
+    if device.spec.slot_format != "card":
+        raise TopologyError(f"{device.name}（{device.model}）不是 card 格式设备，不能增删板卡。")
+    found: list[tuple[ET.Element, ET.Element, tuple[int, int], int]] = []
+    flat_index = 0
+    for slot in element.findall("slot"):
+        for interface in slot.findall("interface"):
+            if "interfaceIndex" not in interface.attrib:
+                raise TopologyError(f"{device.name} 的板卡接口 XML 缺少 interfaceIndex。")
+            try:
+                key = (
+                    int(interface.get("slotIndex", "0")),
+                    int(interface.get("cardIndex", "0")),
+                )
+            except (TypeError, ValueError) as exc:
+                raise TopologyError(f"{device.name} 的板卡编号不是有效整数。") from exc
+            found.append((slot, interface, key, flat_index))
+            flat_index += 1
+    return found
+
+
+def card_inventory(device: Device) -> list[dict]:
+    """Summarise the physical cards represented in a card-format device."""
+    groups: dict[tuple[int, int], dict] = {}
+    for _slot, interface, key, _index in _card_interfaces(device):
+        item = groups.setdefault(
+            key,
+            {
+                "slotIndex": key[0],
+                "cardIndex": key[1],
+                "category": interface.get("category", "Ethernet"),
+                "type": catalog.normalise_card_kind(interface.get("type", "Ethernet")),
+                "portCount": 0,
+            },
+        )
+        kind = catalog.normalise_card_kind(interface.get("type", "Ethernet"))
+        if item["type"] != kind or item["category"] != interface.get("category", item["category"]):
+            raise TopologyError(
+                f"{device.name} 的同一板卡包含不一致的接口类型或 category。"
+            )
+        item["portCount"] += 1
+    return [groups[key] for key in sorted(groups)]
+
+
 class Topology:
     def __init__(self, root: ET.Element | None = None):
         self.root = root if root is not None else xmlio.new_root()
@@ -389,7 +444,9 @@ class Topology:
             com_port=self.next_console_port() if spec.has_console else 0,
             system_mac=mac,
             settings=catalog.render_settings(spec, mac, settings),
-            bootmode="0" if spec.name == "Cloud" else "1",
+            # eNSP uses bootmode=0 for a powered-off device in a saved topology.
+            # Devices can be explicitly marked for startup with topo_power.
+            bootmode="0",
         )
         self.devices.append(device)
         return device
@@ -401,6 +458,103 @@ class Topology:
             l for l in self.links if device.dev_id not in (l.src_id, l.dst_id)
         ]
         return device
+
+    def add_card(
+        self,
+        device_name: str,
+        slot_index: int,
+        card_index: int,
+        category: str,
+        kind: str,
+        port_count: int,
+    ) -> dict:
+        device = self.find(device_name)
+        existing = card_inventory(device)
+        if any(
+            item["slotIndex"] == slot_index and item["cardIndex"] == card_index
+            for item in existing
+        ):
+            raise TopologyError(
+                f"{device.name} 已存在 slotIndex={slot_index}, cardIndex={card_index} 的板卡。"
+            )
+        if isinstance(slot_index, bool) or not isinstance(slot_index, int) or slot_index < 0:
+            raise TopologyError("slotIndex 必须是非负整数。")
+        if isinstance(card_index, bool) or not isinstance(card_index, int) or card_index < 0:
+            raise TopologyError("cardIndex 必须是非负整数。")
+        if not isinstance(category, str) or not category.strip():
+            raise TopologyError("板卡 category 必须是非空文本。")
+        category = category.strip()
+        kind = catalog.normalise_card_kind(kind)
+        if isinstance(port_count, bool) or not isinstance(port_count, int) or not 1 <= port_count <= 4096:
+            raise TopologyError("portCount 必须是 1–4096 的整数。")
+
+        element = _card_element(device, materialize=True)
+        slots = element.findall("slot")
+        if not slots:
+            raise TopologyError(f"{device.name} 没有可写入板卡的 slot XML。")
+        slot = next((item for item in slots if item.get("id") is not None), slots[0])
+        for interface_index in range(port_count):
+            ET.SubElement(
+                slot,
+                "interface",
+                {
+                    "category": category,
+                    "type": kind,
+                    "slotIndex": str(slot_index),
+                    "cardIndex": str(card_index),
+                    "interfaceIndex": str(interface_index),
+                },
+            )
+        return {
+            "device": device.name,
+            "slotIndex": slot_index,
+            "cardIndex": card_index,
+            "category": category,
+            "type": kind,
+            "portCount": port_count,
+        }
+
+    def remove_card(self, device_name: str, slot_index: int, card_index: int) -> dict:
+        device = self.find(device_name)
+        inventory = card_inventory(device)
+        key = (slot_index, card_index)
+        target = next((item for item in inventory if (item["slotIndex"], item["cardIndex"]) == key), None)
+        if target is None:
+            raise TopologyError(
+                f"{device.name} 不存在 slotIndex={slot_index}, cardIndex={card_index} 的板卡。"
+            )
+        if len(inventory) <= 1:
+            raise TopologyError(f"{device.name} 不能删除最后一块板卡。")
+
+        interfaces = _card_interfaces(device)
+        removed_indices = {index for _slot, _interface, item_key, index in interfaces if item_key == key}
+        linked_names: list[tuple[Link, str, str]] = []
+        for link in self.links:
+            if link.src_id == device.dev_id:
+                port = port_of(device, link.src_index)
+                if link.src_index in removed_indices:
+                    raise TopologyError(f"{device.name} 的 {port.name} 已连线，不能删除所在板卡。")
+                linked_names.append((link, "src", port.name))
+            if link.dst_id == device.dev_id:
+                port = port_of(device, link.dst_index)
+                if link.dst_index in removed_indices:
+                    raise TopologyError(f"{device.name} 的 {port.name} 已连线，不能删除所在板卡。")
+                linked_names.append((link, "dst", port.name))
+
+        element = _card_element(device, materialize=True)
+        for slot, interface, item_key, _index in reversed(interfaces):
+            if item_key == key:
+                slot.remove(interface)
+
+        for link, side, port_name in linked_names:
+            port = device.spec.port_by_name(port_name)
+            if port is None:
+                raise TopologyError(f"删除板卡后找不到仍在使用的接口 {device.name} {port_name}。")
+            if side == "src":
+                link.src_index = port.index
+            else:
+                link.dst_index = port.index
+        return {"device": device.name, **target}
 
     def connect(
         self,
@@ -459,6 +613,7 @@ class Topology:
                     "portsTotal": spec.port_count,
                     "portsUsed": len(used),
                     "portsFree": [p.name for p in self.free_ports(device)],
+                    "cards": card_inventory(device) if spec.slot_format == "card" else [],
                 }
             )
 

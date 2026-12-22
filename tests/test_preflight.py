@@ -188,9 +188,21 @@ class PreflightTests(unittest.TestCase):
         }
         with patch("ensp_mcp.server.doctor.inspect_environment", return_value=fake):
             result = json.loads(server.environment_check("lab.topo", ["AR2220"], "D:/eNSP"))
-        self.assertEqual(result, fake)
+        self.assertEqual({key: result[key] for key in fake}, fake)
+        self.assertFalse(result["cached"])
         self.assertFalse(json.loads(server.environment_check(models="AR2220"))["ok"])
         self.assertFalse(json.loads(server.environment_check(models=[""]))["ok"])
+
+    def test_environment_check_uses_short_lived_cache_and_can_refresh(self):
+        fake = {"ok": True, "version": "1.2.0", "readyForTopology": True, "runtime": {"issues": []}}
+        with patch("ensp_mcp.server.doctor.inspect_environment", return_value=fake) as inspect:
+            first = json.loads(server.environment_check(models=["PC"]))
+            second = json.loads(server.environment_check(models=["PC"]))
+            refreshed = json.loads(server.environment_check(models=["PC"], refresh=True))
+        self.assertFalse(first["cached"])
+        self.assertTrue(second["cached"])
+        self.assertFalse(refreshed["cached"])
+        self.assertEqual(inspect.call_count, 2)
 
 
 if __name__ == "__main__":

@@ -92,6 +92,15 @@ class CatalogPolicyTests(unittest.TestCase):
         self.assertNotIn("advisory", described)
         self.assertNotIn("建议改用 USG6000V", described["note"])
 
+        ce = catalog.get_model("CE6800").describe()
+        self.assertEqual(ce["cards"], [{
+            "category": "Ethernet",
+            "type": "GE",
+            "slotIndex": 1,
+            "cardIndex": 0,
+            "portCount": 20,
+        }])
+
     def test_invalid_advisory_model_matches_catalog_lookup_errors(self):
         with self.assertRaises(KeyError):
             catalog.advisory("not-a-model")

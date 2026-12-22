@@ -8,8 +8,9 @@
 An unofficial MCP server for building Huawei eNSP topologies and configuring
 lab devices through their console ports.
 
-当前版本 **1.2.0**，共 16 个 MCP 工具。本版增加 eNSP/VirtualBox/镜像
-启动前诊断、原生分区背景框和文字避让，并把防火墙默认选择改为 USG5500。
+当前版本 **1.3.0**，共 21 个 MCP 工具。本版增加板卡查询、VirtualBox
+关机状态轮询和 eNSP GUI 权限模式说明，并保留 eNSP/VirtualBox/镜像启动前诊断、
+原生分区背景框和文字避让。
 详见 [更新记录](CHANGELOG.md) 与
 [开发及验收说明](docs/DEVELOPMENT.md)。
 
@@ -25,6 +26,8 @@ lab devices through their console ports.
 - 可选渲染 PNG 辅助预览；拓扑创建和验收不依赖预览图
 - 导出 Mermaid / draw.io / CSV，直接拿去写文档
 - telnet 进设备批量下发配置、读回实配做对比、跑 ping 和各种 display
+- 按设备写入启动/停止意图，查询 console 是否可达，并在停止时关闭 MCP 会话
+- 对 card 格式设备增删板卡，连线占用板卡时拒绝删除并保留接口编号
 
 ## 安装
 
@@ -41,7 +44,7 @@ python -m pip install -e .
 也可以从 GitHub Releases 下载 wheel 后安装：
 
 ```powershell
-python -m pip install .\ensp_mcp-1.2.0-py3-none-any.whl
+python -m pip install .\ensp_mcp-1.3.0-py3-none-any.whl
 ```
 
 在 MCP 客户端配置文件中注册：
@@ -98,10 +101,15 @@ device_probe         ping 一下验证
 | `topo_create` | 新建空 `.topo` |
 | `topo_inspect` | 读出设备、链路、每台设备的空闲接口和 console 端口 |
 | `topo_add_devices` | 批量加设备，支持 `count` 批量克隆和终端 IP 预设 |
+| `topo_add_cards` | 给 card 格式设备增加板卡和接口，也可以复制已有板卡布局 |
+| `topo_remove_cards` | 删除未连线的板卡，禁止删除最后一块板卡 |
+| `topo_cards` | 查询 card 格式设备的槽位、板卡型号、端口数和占用情况 |
 | `topo_connect` | 批量连线，接口可写名字也可省略让它自动挑空闲口 |
 | `topo_remove` | 删设备或断连线 |
 | `topo_layout` | `layered` / `tree` / `grid` / `ring` 四种普通布局，也可按 `zones` 生成原生分区背景和标题 |
 | `topo_validate` | 重名、接口越界、一口多连、console 冲突、孤立设备、图标/文字/分区碰撞和条件型号风险 |
+| `topo_power` | 把设备 bootmode 设为启动或停止意图，或检查 console 是否可达 |
+| `virtualbox_power` | 直接查询、启动、ACPI 关机或强制关闭已注册的 VirtualBox 克隆机 |
 | `topo_render` | 可选的 Pillow PNG 辅助示意图 |
 | `topo_export` | 导出 Mermaid / draw.io / CSV |
 
@@ -200,6 +208,40 @@ GB18030。接口与线型校验不替代真实设备的启动和连通性验收�
 `topo_render` 是 Pillow 生成的示意图，并非从 eNSP 导出的截图；它不验证真实
 界面、镜像或启动状态。Mermaid/draw.io/CSV 导出主要表达设备和链路，不保证
 原生分区标注的视觉等价。
+
+`topo_power` 的 `start` 和 `stop` 会修改 `.topo` 中设备的 `bootmode`，供 eNSP
+重新加载拓扑时使用。`status` 只检查 console TCP 端口。eNSP 没有公开的本地
+电源控制 API，因此该工具不会直接终止 eNSP 或 VirtualBox 进程。真实启动和
+关机仍由 eNSP 界面完成。
+
+`virtualbox_power` 面向已经由 eNSP 注册的克隆机。它支持 `status`、`start`、
+`stop` 和 `hard_stop`，分别对应状态查询、headless 启动、ACPI 关机和强制断电。
+`status` 省略目标时会列出所有非模板虚拟机，启动和关闭仍必须显式提供
+`vm_names` 或 `name_prefix`。返回结果包含 `stateBefore` 和 `stateAfter`，
+并始终拒绝操作 `*_Base` 基机模板。
+`stop` 会在 ACPI 请求后轮询实际状态，超时仍运行时返回 `hint`，提示确认后使用
+`hard_stop`。eNSP 负责创建动态克隆机的场景仍需先在 eNSP 中完成设备初始化。
+
+`topo_add_cards` 和 `topo_remove_cards` 面向 XML 使用 `slot id` 和
+`slotIndex/cardIndex/interfaceIndex` 的 card 格式设备，例如 CE6800、CE12800、
+NE40E 和 USG6000V。增加板卡时可以显式提供 `type`、`category`、`portCount`，
+也可以复制同一设备已有板卡。删除板卡前会检查所有链路，最后一块板卡也不能删除。
+板卡槽位和型号是否被当前 eNSP 版本支持，仍需通过 eNSP 实际打开验证。
+
+### eNSP GUI 权限模式
+
+eNSP 客户端的 manifest 通常要求管理员权限，普通权限的 Computer Use helper 会因
+Windows UIPI 无法点击高权限窗口。只做拓扑编辑时，可以为当前用户设置
+`RUNASINVOKER` 兼容层，重启 eNSP 后即可交互：
+
+```powershell
+$exe = 'C:\Program Files\Huawei\eNSP\eNSP_Client.exe'
+$key = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+Set-ItemProperty $key -Name $exe -Value '~WIN7RTM RUNASINVOKER'
+```
+
+该模式尚未替代设备运行时的管理员模式。需要启动虚拟设备时，建议恢复
+`~WIN7RTM RUNASADMIN`，或让 Codex 与 eNSP 处于相同的管理员完整性级别。
 
 ## 小规模端到端验收
 

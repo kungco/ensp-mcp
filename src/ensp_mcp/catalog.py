@@ -32,6 +32,12 @@ _KINDS = {
     "E1": ("E1", "E1", "Serial", "Serial"),
 }
 
+_CARD_KIND_ALIASES = {
+    "GigabitEthernet": "GE",
+    "Gigabit": "GE",
+    "Pos": "POS",
+}
+
 CATEGORY_LABELS = {
     "AR": "路由器",
     "LSW": "交换机",
@@ -95,8 +101,35 @@ class Model:
                 {"index": p.index, "name": p.name, "short": p.short, "kind": p.kind}
                 for p in self.ports
             ],
+            "cards": [
+                {
+                    "category": category,
+                    "type": kind,
+                    "slotIndex": slot_index,
+                    "cardIndex": card_index,
+                    "portCount": count,
+                }
+                for category, kind, slot_index, card_index, count in self.cards
+            ],
             "note": self.note,
         }
+
+
+def normalise_card_kind(value: str) -> str:
+    """Return the canonical XML interface type used by card-format devices."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("板卡 type 必须是非空文本。")
+    candidate = value.strip()
+    candidate = _CARD_KIND_ALIASES.get(candidate, candidate)
+    for kind in _KINDS:
+        if kind.casefold() == candidate.casefold():
+            return kind
+    raise ValueError(f"板卡 type 不支持：{value!r}。可用值：{', '.join(_KINDS)}")
+
+
+def interface_full_prefix(kind: str) -> str:
+    """Return the XML-derived full interface name prefix for a card type."""
+    return _KINDS[normalise_card_kind(kind)][0]
 
 
 def _normalise_port_token(token: str) -> str:
