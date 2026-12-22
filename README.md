@@ -242,7 +242,7 @@ Set-ItemProperty $key -Name $exe -Value '~WIN7RTM RUNASINVOKER'
 ```
 
 该模式尚未替代设备运行时的管理员模式。需要启动虚拟设备时，建议恢复
-`~WIN7RTM RUNASADMIN`，或让 Codex 与 eNSP 处于相同的管理员完整性级别。
+`~WIN7RTM RUNASADMIN`，或让 Codex 与 eNSP 处于相同的管理员完整性级别。管理员 GUI 启动和关闭已在 [管理员模式运行验收记录](docs/ADMIN_RUNTIME_VALIDATION.md) 中实际验证。
 
 ## 小规模端到端验收
 
@@ -268,4 +268,4 @@ python examples/e2e_lab.py run --directory ./work/e2e-lab
 
 仓库不包含 eNSP、VirtualBox、USG6000V/SVRP 镜像或其他厂商软件。请从合法
 来源自行取得所需软件和镜像，并遵守相应许可。问题和改进建议可提交到
-[GitHub Issues](https://github.com/kungco/ensp-mcp/issues)。
+[GitHub Issues](https://github.com/kungco/ensp-mcp/issues)。\n
