@@ -7,7 +7,7 @@ VirtualBox、Windows 和 Python 版本，以及能够复现问题的最小拓扑
 ## 开发环境
 
 ```powershell
-git clone https://github.com/Heaxu/ensp-mcp.git
+git clone https://github.com/kungco/ensp-mcp.git
 cd ensp-mcp
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1

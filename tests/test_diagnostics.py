@@ -21,7 +21,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_doctor_module_entrypoint(self):
         result = subprocess.run([sys.executable, '-B', '-m', 'ensp_mcp.doctor'],
             env={**os.environ, 'PYTHONPATH':str(ROOT / 'src'), 'PYTHONIOENCODING':'utf-8'},
-            capture_output=True, text=True, encoding='utf-8', timeout=10)
+            capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['version'], '1.3.0')
 
@@ -29,7 +29,7 @@ class DiagnosticTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run([sys.executable, '-B', '-m', 'ensp_mcp.doctor', '--topo', str(Path(directory) / 'missing.topo')],
                 env={**os.environ, 'PYTHONPATH':str(ROOT / 'src'), 'PYTHONIOENCODING':'utf-8'},
-                capture_output=True, text=True, encoding='utf-8', timeout=10)
+                capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 1)
         self.assertFalse(json.loads(result.stdout)['ok'])
 

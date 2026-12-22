@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "Heaxu" }]
+maintainers = [{ name = "kungco" }]
 keywords = ["ensp", "huawei", "mcp", "network-automation", "topology"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -28,9 +29,10 @@ ensp-mcp = "ensp_mcp.server:main"
 ensp-mcp-doctor = "ensp_mcp.doctor:main"
 
 [project.urls]
-Homepage = "https://github.com/Heaxu/ensp-mcp"
-Repository = "https://github.com/Heaxu/ensp-mcp"
-Issues = "https://github.com/Heaxu/ensp-mcp/issues"
+Homepage = "https://github.com/kungco/ensp-mcp"
+Repository = "https://github.com/kungco/ensp-mcp"
+Issues = "https://github.com/kungco/ensp-mcp/issues"
+Upstream = "https://github.com/Heaxu/ensp-mcp"
 
 [build-system]
 requires = ["hatchling"]

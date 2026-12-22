@@ -25,11 +25,22 @@ class FakeVRP:
     async def shell(self, reader, writer):
         self.clients.add(writer)
         try:
+            async def next_line():
+                # telnetlib3 may surface an initial empty line while the
+                # negotiation completes on a busy Windows test runner.
+                for _ in range(8):
+                    line = await reader.readline()
+                    if not line:
+                        return ''
+                    if line.strip():
+                        return line.strip()
+                return ''
+
             writer.write('Username:')
-            if (await reader.readline()).strip() != 'admin':
+            if await next_line() != 'admin':
                 return
             writer.write('Password:')
-            if (await reader.readline()).strip() != 'test-secret':
+            if await next_line() != 'test-secret':
                 return
             self.authenticated = True
             hostname, view = 'Lab', 'user'
@@ -73,7 +84,10 @@ class FakeVRP:
 class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_tools_over_stdio_with_real_telnet(self):
         fixture = FakeVRP()
-        tcp = await telnetlib3.create_server(host='127.0.0.1', port=0, shell=fixture.shell, connect_maxwait=0.05)
+        # Keep the fixture tolerant of slower Windows CI scheduling. The MCP
+        # subprocess may need more than a single scheduler slice to negotiate
+        # Telnet before the fake shell starts reading credentials.
+        tcp = await telnetlib3.create_server(host='127.0.0.1', port=0, shell=fixture.shell, connect_maxwait=2.0)
         port = tcp.sockets[0].getsockname()[1]
         try:
             with tempfile.TemporaryDirectory() as directory:
