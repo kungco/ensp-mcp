@@ -55,7 +55,7 @@ python examples/e2e_lab.py run --directory ./work/e2e-lab
 
 ## 边界
 
-- 现有 16 个 MCP 工具只读检查 eNSP/VirtualBox/镜像；图形界面开关机、Cloud 网卡绑定、无线关联和设备镜像注册仍需人工完成。
+- `environment_check` 只读检查 eNSP、VirtualBox 和镜像；图形界面开关机、Cloud 网卡绑定、无线关联和设备镜像注册仍需人工完成。
 - 普通防火墙实验默认选择 USG5500。USG6000V 只有在显式要求时使用，并在建图后核对 environment_check 的镜像和注册状态。
 - eNSP 的 shape/txttip 没有稳定 ID。生成 zones 时，已有标注必须显式 replace_annotations=true 才会清空重建；不能按坐标猜测哪些是自动标注。
 - 不保存身份凭据；已有认证会话会复用。要切换凭据，先 device_sessions close，再连接。

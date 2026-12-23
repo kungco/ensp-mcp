@@ -459,6 +459,19 @@ class Topology:
         ]
         return device
 
+    def rename_device(self, old_name: str, new_name: str) -> Device:
+        """Rename one device while preserving its ID, ports, and links."""
+        if not isinstance(new_name, str) or not new_name.strip():
+            raise TopologyError("新设备名必须是非空文本。")
+        new_name = new_name.strip()
+        if any(ord(char) < 32 for char in new_name):
+            raise TopologyError("设备名不能包含控制字符。")
+        device = self.find(old_name)
+        if device.name.casefold() != new_name.casefold() and self.has(new_name):
+            raise TopologyError(f"设备名 {new_name!r} 已存在。")
+        device.name = new_name
+        return device
+
     def add_card(
         self,
         device_name: str,

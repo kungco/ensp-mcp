@@ -331,6 +331,37 @@ class TopologyTests(unittest.TestCase):
         self.tool('topo_remove', path=self.path, devices=['PC1'])
         self.assertEqual(self.tool('topo_inspect', path=self.path)['linkCount'], 1)
 
+    def test_topo_rename_preserves_ids_and_links(self):
+        self.tool('topo_create', path=self.path)
+        self.tool('topo_add_devices', path=self.path, devices=[
+            {'model': 'S5700', 'name': 'Core'},
+            {'model': 'PC', 'name': 'PC1'},
+        ])
+        self.tool('topo_connect', path=self.path, links=[{'from': 'Core', 'to': 'PC1'}])
+        before = Topology.load(self.path)
+        old_id = before.find('Core').dev_id
+        renamed = self.tool('topo_rename', path=self.path, devices=[
+            {'from': 'Core', 'to': 'Distribution'},
+        ])
+        self.assertEqual(renamed['renamed'][0]['from'], 'Core')
+        after = Topology.load(self.path)
+        self.assertEqual(after.find('Distribution').dev_id, old_id)
+        self.assertEqual(after.summary()['links'][0]['from'], 'Distribution')
+
+    def test_topo_rename_rejects_conflicts_without_writing(self):
+        self.tool('topo_create', path=self.path)
+        self.tool('topo_add_devices', path=self.path, devices=[
+            {'model': 'S5700', 'name': 'Core'},
+            {'model': 'PC', 'name': 'PC1'},
+        ])
+        before = Path(self.path).read_bytes()
+        result = json.loads(server.topo_rename(self.path, devices=[
+            {'from': 'Core', 'to': 'PC1'},
+        ]))
+        self.assertFalse(result['ok'])
+        self.assertIn('已存在', result['error'])
+        self.assertEqual(Path(self.path).read_bytes(), before)
+
     def test_invalid_layout_and_scale(self):
         topo = self.make()
         with self.assertRaises(ValueError):

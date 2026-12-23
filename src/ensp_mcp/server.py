@@ -517,6 +517,61 @@ def topo_remove(path: str, devices: list[str] | None = None, links: list[dict] |
 
 @mcp.tool()
 @_serialised
+def topo_rename(path: str, devices: list[dict]) -> str:
+    """批量重命名设备，保留设备 ID、接口和现有链路。
+
+    Args:
+        path: .topo 文件路径。
+        devices: 重命名列表，每项为 {"from": "旧名称", "to": "新名称"}。
+            新名称必须唯一，不能与未重命名的设备冲突。
+    """
+    try:
+        topo = _load(path)
+        if not isinstance(devices, list) or not devices:
+            return _err("devices 不能为空。")
+
+        mappings: list[tuple[Any, str]] = []
+        source_keys: set[str] = set()
+        target_keys: set[str] = set()
+        existing_keys = {device.name.casefold() for device in topo.devices}
+        for entry in devices:
+            if not isinstance(entry, dict):
+                return _err(f"每一项都必须是对象，收到 {entry!r}")
+            old_name = entry.get("from")
+            new_name = entry.get("to")
+            if not isinstance(old_name, str) or not old_name.strip():
+                return _err(f"每一项都要有非空 from 字段，收到 {entry!r}")
+            if not isinstance(new_name, str) or not new_name.strip():
+                return _err(f"每一项都要有非空 to 字段，收到 {entry!r}")
+            device = topo.find(old_name)
+            source_key = device.name.casefold()
+            target_name = new_name.strip()
+            target_key = target_name.casefold()
+            if source_key in source_keys:
+                return _err(f"设备 {device.name!r} 在本批次重复重命名。")
+            if target_key in target_keys:
+                return _err(f"新设备名 {target_name!r} 在本批次重复。")
+            if any(ord(char) < 32 for char in target_name):
+                return _err("设备名不能包含控制字符。")
+            if target_key in existing_keys and target_key != source_key:
+                return _err(f"设备名 {target_name!r} 已存在。")
+            source_keys.add(source_key)
+            target_keys.add(target_key)
+            mappings.append((device, target_name))
+
+        renamed = []
+        for device, target_name in mappings:
+            old_name = device.name
+            topo.rename_device(old_name, target_name)
+            renamed.append({"from": old_name, "to": device.name, "model": device.model})
+        _save(topo, path)
+        return _ok(renamed=renamed, deviceCount=len(topo.devices), linkCount=len(topo.links))
+    except (TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
+        return _err(str(exc))
+
+
+@mcp.tool()
+@_serialised
 def topo_layout(
     path: str,
     mode: str = "layered",

@@ -98,7 +98,7 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=20)) as client:
                         await client.initialize()
                         tools = await client.list_tools()
-                        self.assertEqual(len(tools.tools), 21)
+                        self.assertEqual(len(tools.tools), 22)
                         self.assertIn("environment_check", {tool.name for tool in tools.tools})
                         for tool in tools.tools:
                             if tool.name in ('device_exec', 'device_push_config', 'device_fetch_config', 'device_probe'):

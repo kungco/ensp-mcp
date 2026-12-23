@@ -10,7 +10,7 @@ lab devices through their console ports.
 
 当前主仓库由 GitHub 用户 [kungco](https://github.com/kungco) 所有、维护和发布。Python 包名与命令继续使用 `ensp-mcp`，以保持现有 Codex 配置兼容。
 
-当前版本 **1.3.0**，共 21 个 MCP 工具。本版增加板卡查询、VirtualBox
+当前版本 **1.4.0**，共 22 个 MCP 工具。本版增加设备批量重命名、板卡查询、VirtualBox
 关机状态轮询和 eNSP GUI 权限模式说明，并保留 eNSP/VirtualBox/镜像启动前诊断、
 原生分区背景框和文字避让。
 详见 [更新记录](CHANGELOG.md) 与
@@ -47,7 +47,7 @@ python -m pip install -e .
 也可以从 GitHub Releases 下载 wheel 后安装：
 
 ```powershell
-python -m pip install .\ensp_mcp-1.3.0-py3-none-any.whl
+python -m pip install .\ensp_mcp-1.4.0-py3-none-any.whl
 ```
 
 在 MCP 客户端配置文件中注册：
@@ -109,6 +109,7 @@ device_probe         ping 一下验证
 | `topo_cards` | 查询 card 格式设备的槽位、板卡型号、端口数和占用情况 |
 | `topo_connect` | 批量连线，接口可写名字也可省略让它自动挑空闲口 |
 | `topo_remove` | 删设备或断连线 |
+| `topo_rename` | 批量重命名设备，保留设备 ID、接口和链路 |
 | `topo_layout` | `layered` / `tree` / `grid` / `ring` 四种普通布局，也可按 `zones` 生成原生分区背景和标题 |
 | `topo_validate` | 重名、接口越界、一口多连、console 冲突、孤立设备、图标/文字/分区碰撞和条件型号风险 |
 | `topo_power` | 把设备 bootmode 设为启动或停止意图，或检查 console 是否可达 |
@@ -168,7 +169,7 @@ SVRP 镜像。
 | `device_probe` | ping / tracert / 接口状态 / ARP / MAC / 路由 / VLAN / OSPF |
 | `device_sessions` | 查看和关闭保持中的 console 连接 |
 
-四个操作设备的工具都支持 `username`、`password`、`new_password`。
+五个操作设备的工具都支持 `username`、`password`、`new_password`。
 无需认证时省略；仅密码的 console 可只给 `password`；`new_password` 仅在
 设备要求首次设置或修改密码时使用，不会主动触发改密。
 
