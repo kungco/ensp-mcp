@@ -1124,6 +1124,183 @@ async def topo_power(
         return _failure(exc)
 
 
+async def _probe_console(host: str, port: int) -> bool:
+    try:
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=1.0
+        )
+        writer.close()
+        await writer.wait_closed()
+        return True
+    except (OSError, asyncio.TimeoutError):
+        return False
+
+
+@mcp.tool()
+async def topo_lifecycle(
+    path: str,
+    action: str = "status",
+    devices: list[str] | None = None,
+    host: str = "127.0.0.1",
+    timeout: float = 45.0,
+    probe_console: bool = True,
+) -> str:
+    """统一管理拓扑设备、eNSP 动态克隆和 VirtualBox 电源状态。
+
+    action 为 status、start、stop 或 hard_stop。工具按照 eNSP 动态克隆的命名
+    规则，将 VirtualBox VM 名称末尾的拓扑设备 ID 与 .topo 中的设备关联。
+    eNSP 必须先创建并注册动态克隆；工具不会启动、修改或删除 *_Base 模板，
+    也不会替代 eNSP GUI 创建克隆。
+
+    start/stop/hard_stop 会在 VirtualBox 操作成功后同步拓扑 bootmode。stop
+    和 hard_stop 会关闭 MCP 保持的 console 会话。status 只读检查 VM 和可选
+    的 console TCP 状态。
+    """
+    try:
+        if action not in {"status", "start", "stop", "hard_stop"}:
+            return _err("action 只能是 status / start / stop / hard_stop。")
+        if not isinstance(host, str) or not host.strip() or any(ord(c) < 33 for c in host):
+            return _err("host 必须是有效的主机名或 IP 地址。")
+        if not isinstance(probe_console, bool):
+            return _err("probe_console 必须是布尔值。")
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0 or timeout > 300:
+            return _err("timeout 必须是 0 到 300 秒之间的数值。")
+        if devices is not None and (not isinstance(devices, list) or not devices):
+            return _err("devices 必须是非空设备名列表。")
+
+        topo = _load(path)
+        selected = topo.devices if devices is None else [topo.find(name) for name in devices]
+        if not selected:
+            return _err("拓扑中没有设备。")
+
+        inventory = power.power("status")
+        registered_vms = inventory.get("vms", [])
+        by_device: dict[str, dict] = {}
+        used_vm_names: set[str] = set()
+        records: list[dict] = []
+        for device in selected:
+            record = {
+                "name": device.name,
+                "model": device.model,
+                "deviceId": device.dev_id,
+                "consolePort": device.com_port or None,
+                "bootmode": device.bootmode,
+            }
+            if not device.com_port:
+                record.update(ok=True, registered=False, state="not_applicable")
+                records.append(record)
+                continue
+            suffix = device.dev_id.casefold()
+            matches = [
+                vm for vm in registered_vms
+                if str(vm.get("name", "")).casefold().endswith(suffix)
+            ]
+            if len(matches) > 1:
+                return _err(
+                    f"设备 {device.name!r} 匹配到多个 eNSP 动态克隆："
+                    f"{', '.join(vm['name'] for vm in matches)}。"
+                )
+            if not matches:
+                record.update(
+                    ok=action == "status",
+                    registered=False,
+                    state="unregistered",
+                    registrationRequired=True,
+                    hint="请先在 eNSP GUI 中启动该设备，让 eNSP 创建并注册动态克隆。",
+                )
+                records.append(record)
+                continue
+            vm = matches[0]
+            if vm["name"] in used_vm_names:
+                return _err(f"多个拓扑设备映射到同一个 VirtualBox VM {vm['name']!r}。")
+            used_vm_names.add(vm["name"])
+            by_device[device.name] = {"device": device, "vm": vm, "record": record}
+            record.update(
+                ok=True,
+                registered=True,
+                vmName=vm["name"],
+                vmUuid=vm["uuid"],
+                stateBefore=vm.get("stateAfter"),
+                stateAfter=vm.get("stateAfter"),
+                state=vm.get("stateAfter") or "unknown",
+            )
+            records.append(record)
+
+        action_result = None
+        if action in {"stop", "hard_stop"}:
+            for item in by_device.values():
+                device = item["device"]
+                if device.com_port:
+                    item["record"]["sessionClosed"] = await pool.close(device.com_port, host)
+        if action != "status" and by_device:
+            action_result = power.power(
+                action,
+                vm_names=[item["vm"]["name"] for item in by_device.values()],
+                timeout=timeout,
+            )
+            results_by_vm = {item["name"]: item for item in action_result.get("vms", [])}
+            for item in by_device.values():
+                record = item["record"]
+                result = results_by_vm.get(record["vmName"])
+                if result is None:
+                    record.update(ok=False, state="unknown", error="VirtualBox 没有返回该 VM 的状态。")
+                    continue
+                record.update(
+                    ok=result.get("ok", False),
+                    state=result.get("state", "unknown"),
+                    stateBefore=result.get("stateBefore"),
+                    stateAfter=result.get("stateAfter"),
+                )
+
+        changed = 0
+        for item in by_device.values():
+            record = item["record"]
+            after = record.get("stateAfter")
+            if not record.get("ok"):
+                continue
+            device = item["device"]
+            if action == "start" and after == "running" and device.bootmode != "1":
+                device.bootmode = "1"
+                changed += 1
+            elif action in {"stop", "hard_stop"} and after in {"poweroff", "aborted", "saved"} and device.bootmode != "0":
+                device.bootmode = "0"
+                changed += 1
+            record["bootmode"] = device.bootmode
+        if changed:
+            _save(topo, path)
+
+        if probe_console:
+            probes = []
+            for record in records:
+                if record.get("registered") and record.get("stateAfter") == "running" and record.get("consolePort"):
+                    probes.append((record, _probe_console(host, record["consolePort"])))
+            for record, task in probes:
+                record["consoleReachable"] = await task
+        overall = all(record.get("ok", False) for record in records)
+        if action == "status":
+            overall = True
+        for record in records:
+            if action == "status" or record.get("state") == "not_applicable":
+                record["completed"] = True
+            elif action == "start":
+                record["completed"] = record.get("stateAfter") == "running"
+            else:
+                record["completed"] = record.get("stateAfter") in {"poweroff", "aborted", "saved"}
+        completed = all(record.get("completed", False) for record in records)
+        return _dump({
+            "ok": overall,
+            "completed": completed,
+            "action": action,
+            "path": os.path.abspath(path),
+            "changed": changed,
+            "registrationRule": "VirtualBox VM 名称必须以拓扑设备 ID 结尾，例如 AR_Clone_<deviceId>。",
+            "devices": records,
+            "power": action_result,
+        })
+    except (power.PowerError, TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
+        return _failure(exc)
+
+
 @mcp.tool()
 def virtualbox_power(
     action: str = "status",

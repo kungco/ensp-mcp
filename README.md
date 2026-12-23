@@ -10,7 +10,7 @@ lab devices through their console ports.
 
 当前主仓库由 GitHub 用户 [kungco](https://github.com/kungco) 所有、维护和发布。Python 包名与命令继续使用 `ensp-mcp`，以保持现有 Codex 配置兼容。
 
-当前版本 **1.4.0**，共 22 个 MCP 工具。本版增加设备批量重命名、板卡查询、VirtualBox
+当前版本 **1.5.0**，共 23 个 MCP 工具。本版增加统一设备生命周期管理、设备批量重命名、板卡查询、VirtualBox
 关机状态轮询和 eNSP GUI 权限模式说明，并保留 eNSP/VirtualBox/镜像启动前诊断、
 原生分区背景框和文字避让。
 详见 [更新记录](CHANGELOG.md) 与
@@ -47,7 +47,7 @@ python -m pip install -e .
 也可以从 GitHub Releases 下载 wheel 后安装：
 
 ```powershell
-python -m pip install .\ensp_mcp-1.4.0-py3-none-any.whl
+python -m pip install .\ensp_mcp-1.5.0-py3-none-any.whl
 ```
 
 在 MCP 客户端配置文件中注册：
@@ -113,6 +113,7 @@ device_probe         ping 一下验证
 | `topo_layout` | `layered` / `tree` / `grid` / `ring` 四种普通布局，也可按 `zones` 生成原生分区背景和标题 |
 | `topo_validate` | 重名、接口越界、一口多连、console 冲突、孤立设备、图标/文字/分区碰撞和条件型号风险 |
 | `topo_power` | 把设备 bootmode 设为启动或停止意图，或检查 console 是否可达 |
+| `topo_lifecycle` | 按拓扑设备 ID 关联 eNSP 动态克隆，统一查询、启动、停止和同步 bootmode |
 | `virtualbox_power` | 直接查询、启动、ACPI 关机或强制关闭已注册的 VirtualBox 克隆机 |
 | `topo_render` | 可选的 Pillow PNG 辅助示意图 |
 | `topo_export` | 导出 Mermaid / draw.io / CSV |
@@ -217,6 +218,15 @@ GB18030。接口与线型校验不替代真实设备的启动和连通性验收�
 重新加载拓扑时使用。`status` 只检查 console TCP 端口。eNSP 没有公开的本地
 电源控制 API，因此该工具不会直接终止 eNSP 或 VirtualBox 进程。真实启动和
 关机仍由 eNSP 界面完成。
+
+`topo_lifecycle` 适合已经由 eNSP GUI 创建动态克隆的拓扑。它按 VM 名称末尾的
+设备 ID 关联拓扑设备，例如 `AR_Clone_<deviceId>`，再统一执行 VirtualBox
+启动、状态查询或关闭，并在操作成功后同步 `bootmode`。没有匹配动态克隆时，
+启动和关闭会明确返回 `unregistered`，提示先在 eNSP 中启动设备创建克隆。
+返回值中的 `ok` 表示 VirtualBox 命令已成功执行，`completed` 表示目标状态
+已经实际达到。ACPI 关机超时时可能出现 `ok=true`、`completed=false`，此时
+应读取 `stateAfter` 和 `hint`，确认后再使用 `hard_stop`。
+该工具不会操作 `*_Base` 模板，也不会模拟 eNSP GUI 的克隆创建流程。
 
 `virtualbox_power` 面向已经由 eNSP 注册的克隆机。它支持 `status`、`start`、
 `stop` 和 `hard_stop`，分别对应状态查询、headless 启动、ACPI 关机和强制断电。

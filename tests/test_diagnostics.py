@@ -23,7 +23,7 @@ class DiagnosticTests(unittest.TestCase):
             env={**os.environ, 'PYTHONPATH':str(ROOT / 'src'), 'PYTHONIOENCODING':'utf-8'},
             capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['version'], '1.4.0')
+        self.assertEqual(json.loads(result.stdout)['version'], '1.5.0')
 
     def test_doctor_missing_topology_exit_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -36,7 +36,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_runtime_and_version(self):
         status = inspect_environment()
         self.assertTrue(status['ok'])
-        self.assertEqual(status['version'], '1.4.0')
+        self.assertEqual(status['version'], '1.5.0')
         self.assertEqual(status['modelCount'], 43)
 
     def test_same_count_different_card_slot_detected(self):
@@ -100,6 +100,49 @@ class DiagnosticTests(unittest.TestCase):
             self.assertTrue(stopped['ok'])
             self.assertEqual(stopped['changed'], 1)
             self.assertEqual(Topology.load(path).devices[0].bootmode, '0')
+
+    def test_topo_lifecycle_maps_dynamic_clone_and_syncs_bootmode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'lifecycle.topo')
+            topo = Topology()
+            device = topo.add_device('AR2220', name='AR1')
+            device.dev_id = 'ABCDEF12-3456-4abc-8DEF-0123456789AB'
+            topo.save(path)
+            vm_name = f'AR_Clone_{device.dev_id}'
+            inventory = {
+                'ok': True,
+                'action': 'status',
+                'vms': [{'name': vm_name, 'uuid': 'vm-1', 'stateAfter': 'poweroff'}],
+            }
+            started = {
+                'ok': True,
+                'action': 'start',
+                'vms': [{'name': vm_name, 'uuid': 'vm-1', 'ok': True,
+                         'stateBefore': 'poweroff', 'stateAfter': 'running', 'state': 'running'}],
+            }
+            with patch('ensp_mcp.server.power.power', side_effect=[inventory, started]) as mocked:
+                result = json.loads(asyncio.run(server.topo_lifecycle(path, action='start', probe_console=False)))
+            self.assertTrue(result['ok'], result)
+            self.assertTrue(result['completed'])
+            self.assertEqual(result['devices'][0]['vmName'], vm_name)
+            self.assertEqual(result['devices'][0]['stateAfter'], 'running')
+            self.assertEqual(Topology.load(path).devices[0].bootmode, '1')
+            self.assertEqual(mocked.call_args.args[0], 'start')
+            self.assertEqual(mocked.call_args.kwargs['vm_names'], [vm_name])
+
+    def test_topo_lifecycle_reports_unregistered_clone_without_changing_topology(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'lifecycle.topo')
+            topo = Topology()
+            topo.add_device('AR2220', name='AR1')
+            topo.save(path)
+            before = Path(path).read_bytes()
+            with patch('ensp_mcp.server.power.power', return_value={'ok': True, 'vms': []}):
+                result = json.loads(asyncio.run(server.topo_lifecycle(path, action='start', probe_console=False)))
+            self.assertFalse(result['ok'])
+            self.assertFalse(result['completed'])
+            self.assertEqual(result['devices'][0]['state'], 'unregistered')
+            self.assertEqual(Path(path).read_bytes(), before)
 
     def test_virtualbox_power_guards_templates_and_controls_selected_guest(self):
         vms = [{"name": "AR_Base", "uuid": "base"}, {"name": "AR_Clone_test", "uuid": "clone"}]
