@@ -1,7 +1,6 @@
 """eNSP 一站式 MCP：搭拓扑 + 配设备。
 
-拓扑侧全是离线的文件操作，不需要开 eNSP；设备侧要求 eNSP 已启动
-且目标设备已开机（图标变绿）。
+拓扑编辑使用离线文件。设备侧通过 eNSP 或独立 AR 实例的 console 连接。
 """
 
 from __future__ import annotations
@@ -12,6 +11,7 @@ import asyncio
 import copy
 import functools
 import ipaddress
+import math
 import re
 import threading
 import time
@@ -20,7 +20,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from . import annotations, catalog, console, doctor, export, layout, power, render, validate, xmlio
+from . import annotations, catalog, console, doctor, edit, export, firstboot, layout, power, render, validate, xmlio
 from .topo import Topology, TopologyError, card_inventory
 
 pool = console.ConsolePool()
@@ -36,6 +36,7 @@ async def _lifespan(app):
 
 mcp = FastMCP("eNSP MCP", lifespan=_lifespan)
 _file_lock = threading.RLock()
+_lifecycle_lock = threading.Lock()
 _environment_cache: dict[tuple, tuple[float, dict]] = {}
 _ENVIRONMENT_CACHE_TTL = 15.0
 
@@ -488,13 +489,36 @@ def topo_connect(path: str, links: list[dict]) -> str:
 
 @mcp.tool()
 @_serialised
+def topo_edit(path: str, devices: list[dict] | None = None, links: list[dict] | None = None,
+              dry_run: bool = False) -> str:
+    """批量编辑已有设备和连线。dry_run=true 仅预览，所有修改校验成功后才一次写入。
+
+    devices 示例 [{"name":"PC1","x":220,"y":100,"settings":{"ip":"192.168.1.2"}}]。
+    x/y 为绝对坐标。终端按型号支持 ip、mask、gateway、dns1、dns2 的部分更新。
+    links 示例 [{"match":{"from":"AR1","to":"PC1","fromPort":0},"set":{"fromPort":1}}]。
+    match 按原连线两端查找，平行线请指定 fromPort 或 toPort。set 支持修改 from、to、
+    fromPort、toPort、lineType。换设备未指定接口时自动选空闲口。可用 remove=true
+    代替 set 仅删除匹配的一条线。允许同一批中互换接口。
+    """
+    try:
+        topo = _load(path)
+        result = edit.apply(topo, [] if devices is None else devices, [] if links is None else links)
+        if not dry_run:
+            _save(topo, path)
+        return _ok(dryRun=dry_run, **result)
+    except (TopologyError, KeyError, TypeError, ValueError, OSError, OverflowError) as exc:
+        return _err(str(exc))
+
+
+@mcp.tool()
+@_serialised
 def topo_remove(path: str, devices: list[str] | None = None, links: list[dict] | None = None) -> str:
     """删设备或删连线。
 
     Args:
         path: .topo 文件路径。
         devices: 要删的设备名列表，删设备会连带删掉它身上所有的线。
-        links: 要断开的链路，每项 {"from": "A", "to": "B"}。
+        links: {"from":"A","to":"B"} 删除两者所有连线。指定 fromPort 或 toPort 则只删唯一匹配的线。
     """
     try:
         topo = _load(path)
@@ -503,7 +527,14 @@ def topo_remove(path: str, devices: list[str] | None = None, links: list[dict] |
         for name in devices or []:
             removed_devices.append(topo.remove_device(name).name)
         for entry in links or []:
-            removed_links += topo.disconnect(entry["from"], entry["to"])
+            if not isinstance(entry, dict) or set(entry) - {"from", "to", "fromPort", "toPort"}:
+                return _err("连线仅支持 from、to、fromPort 和 toPort。")
+            if "fromPort" in entry or "toPort" in entry:
+                index, _ = edit.match_link(topo, entry)
+                del topo.links[index]
+                removed_links += 1
+            else:
+                removed_links += topo.disconnect(entry["from"], entry["to"])
         _save(topo, path)
         return _ok(
             removedDevices=removed_devices,
@@ -821,7 +852,8 @@ async def _connection(target, topo_path, host, username, password, new_password)
     if not host.strip() or any(ord(c) < 33 for c in host):
         raise ValueError("host 必须是有效的主机名或 IP 地址。")
     async with pool.lock_for(port, host):
-        device = await pool.acquire(port, host, credentials=credentials, new_password=new_password)
+        options = {"single_cr": True} if firstboot.is_direct_console(port, host) else {}
+        device = await pool.acquire(port, host, credentials=credentials, new_password=new_password, **options)
         yield device, port, label
 
 
@@ -1144,28 +1176,33 @@ async def topo_lifecycle(
     host: str = "127.0.0.1",
     timeout: float = 45.0,
     probe_console: bool = True,
+    auto_create: bool = True,
 ) -> str:
     """统一管理拓扑设备、eNSP 动态克隆和 VirtualBox 电源状态。
 
     action 为 status、start、stop 或 hard_stop。工具按照 eNSP 动态克隆的命名
     规则，将 VirtualBox VM 名称末尾的拓扑设备 ID 与 .topo 中的设备关联。
-    eNSP 必须先创建并注册动态克隆；工具不会启动、修改或删除 *_Base 模板，
-    也不会替代 eNSP GUI 创建克隆。
+    start 显式传 devices 时，没有动态克隆的默认 AR2220 会从本机 eNSP 出厂备份
+    创建独立控制台实例（Windows，约 150 MB/台，建议 timeout=90）。仅支持本机，
+    不接入 GUI 或转发链路。传 auto_create=false 禁用创建。不会操作 *_Base 模板。
 
-    start/stop/hard_stop 会在 VirtualBox 操作成功后同步拓扑 bootmode。stop
+    独立启动要求 VRP 响应才报告 completed 并写入 bootmode。stop
     和 hard_stop 会关闭 MCP 保持的 console 会话。status 只读检查 VM 和可选
     的 console TCP 状态。
     """
+    if not _lifecycle_lock.acquire(blocking=False):
+        return _err("正在执行其他生命周期操作，请稍后再试。")
     try:
         if action not in {"status", "start", "stop", "hard_stop"}:
             return _err("action 只能是 status / start / stop / hard_stop。")
         if not isinstance(host, str) or not host.strip() or any(ord(c) < 33 for c in host):
             return _err("host 必须是有效的主机名或 IP 地址。")
-        if not isinstance(probe_console, bool):
-            return _err("probe_console 必须是布尔值。")
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0 or timeout > 300:
+        if not isinstance(probe_console, bool) or not isinstance(auto_create, bool):
+            return _err("probe_console 和 auto_create 必须是布尔值。")
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0 or timeout > 300:
             return _err("timeout 必须是 0 到 300 秒之间的数值。")
-        if devices is not None and (not isinstance(devices, list) or not devices):
+        if devices is not None and (not isinstance(devices, list) or not devices
+                                    or not all(isinstance(name, str) and name.strip() for name in devices)):
             return _err("devices 必须是非空设备名列表。")
 
         topo = _load(path)
@@ -1173,9 +1210,15 @@ async def topo_lifecycle(
         if not selected:
             return _err("拓扑中没有设备。")
 
-        inventory = power.power("status")
+        ids = {dev.dev_id.casefold() for dev in selected}
+        if ("" in ids or len(ids) != len(selected)
+                or len({dev.dev_id.casefold() for dev in topo.devices}) != len(topo.devices)
+                or len({dev.name.casefold() for dev in topo.devices}) != len(topo.devices)):
+            return _err("设备 ID 为空、名称或选择重复，无法安全操作。")
+        inventory = await asyncio.to_thread(power.power, "status", device_ids=ids)
         registered_vms = inventory.get("vms", [])
         by_device: dict[str, dict] = {}
+        standalone = []
         used_vm_names: set[str] = set()
         records: list[dict] = []
         for device in selected:
@@ -1190,7 +1233,7 @@ async def topo_lifecycle(
                 record.update(ok=True, registered=False, state="not_applicable")
                 records.append(record)
                 continue
-            suffix = device.dev_id.casefold()
+            suffix = "_clone_" + device.dev_id.casefold()
             matches = [
                 vm for vm in registered_vms
                 if str(vm.get("name", "")).casefold().endswith(suffix)
@@ -1200,13 +1243,30 @@ async def topo_lifecycle(
                     f"设备 {device.name!r} 匹配到多个 eNSP 动态克隆："
                     f"{', '.join(vm['name'] for vm in matches)}。"
                 )
+            if matches and device.model == "AR2220" and matches[0]["name"].casefold() not in {
+                "ar" + suffix, "mcp_ar" + suffix
+            }:
+                return _err(f"{device.name} 存在未知来源的同 ID 虚拟机，拒绝操作。")
+            create = (not matches and action == "start" and auto_create and devices is not None
+                      and device.model == "AR2220")
+            if create or (matches and matches[0]["name"].casefold().startswith(firstboot.PREFIX.casefold())):
+                if host not in ("127.0.0.1", "localhost"):
+                    return _err("独立 AR 控制台只支持 127.0.0.1 或 localhost。")
+                if action == "start" and sum(d.com_port == device.com_port for d in topo.devices) != 1:
+                    return _err(f"{device.name} 的 console 端口与其他设备重复。")
+                vm = None if create else matches[0]
+                record.update(registered=bool(vm), mode="standalone", created=False)
+                standalone.append((device, vm, record))
+                records.append(record)
+                continue
             if not matches:
                 record.update(
                     ok=action == "status",
                     registered=False,
                     state="unregistered",
                     registrationRequired=True,
-                    hint="请先在 eNSP GUI 中启动该设备，让 eNSP 创建并注册动态克隆。",
+                    hint=("显式指定 devices 并使用 start 和 auto_create=true 可首次启动独立 AR2220。"
+                          if device.model == "AR2220" else "该型号需先由 eNSP 创建并注册动态克隆。"),
                 )
                 records.append(record)
                 continue
@@ -1233,7 +1293,8 @@ async def topo_lifecycle(
                 if device.com_port:
                     item["record"]["sessionClosed"] = await pool.close(device.com_port, host)
         if action != "status" and by_device:
-            action_result = power.power(
+            action_result = await asyncio.to_thread(
+                power.power,
                 action,
                 vm_names=[item["vm"]["name"] for item in by_device.values()],
                 timeout=timeout,
@@ -1252,14 +1313,22 @@ async def topo_lifecycle(
                     stateAfter=result.get("stateAfter"),
                 )
 
+        for device, vm, record in standalone:
+            try:
+                if vm and action in {"stop", "hard_stop"}:
+                    firstboot.ownership(device, vm)
+                    record["sessionClosed"] = await pool.close(device.com_port, host)
+                record.update(await asyncio.to_thread(firstboot.manage, inventory["manager"], device,
+                                                      vm, action, timeout))
+            except (power.PowerError, OSError, KeyError, TypeError, ValueError) as exc:
+                record.update(ok=False, state="error", error=str(exc))
+
         changed = 0
-        for item in by_device.values():
-            record = item["record"]
+        for device, record in zip(selected, records):
             after = record.get("stateAfter")
             if not record.get("ok"):
                 continue
-            device = item["device"]
-            if action == "start" and after == "running" and device.bootmode != "1":
+            if action == "start" and after == "running" and record.get("vrpReady", True) and device.bootmode != "1":
                 device.bootmode = "1"
                 changed += 1
             elif action in {"stop", "hard_stop"} and after in {"poweroff", "aborted", "saved"} and device.bootmode != "0":
@@ -1267,23 +1336,31 @@ async def topo_lifecycle(
                 changed += 1
             record["bootmode"] = device.bootmode
         if changed:
-            _save(topo, path)
+            try:
+                with _file_lock:
+                    _save(topo, path)
+            except (TopologyError, OSError) as exc:
+                return _err(f"电源操作已执行，但 bootmode 写入失败：{exc}",
+                            devices=records, completed=False, bootmodeSynced=False)
 
         if probe_console:
             probes = []
             for record in records:
                 if record.get("registered") and record.get("stateAfter") == "running" and record.get("consolePort"):
-                    probes.append((record, _probe_console(host, record["consolePort"])))
+                    if record.get("mode") == "standalone":
+                        record["consoleReachable"] = record.get("vrpReady", False)
+                    else:
+                        probes.append((record, _probe_console(host, record["consolePort"])))
             for record, task in probes:
                 record["consoleReachable"] = await task
         overall = all(record.get("ok", False) for record in records)
-        if action == "status":
-            overall = True
         for record in records:
-            if action == "status" or record.get("state") == "not_applicable":
+            if not record.get("ok"):
+                record["completed"] = False
+            elif action == "status" or record.get("state") == "not_applicable":
                 record["completed"] = True
             elif action == "start":
-                record["completed"] = record.get("stateAfter") == "running"
+                record["completed"] = record.get("stateAfter") == "running" and record.get("vrpReady", True)
             else:
                 record["completed"] = record.get("stateAfter") in {"poweroff", "aborted", "saved"}
         completed = all(record.get("completed", False) for record in records)
@@ -1293,12 +1370,14 @@ async def topo_lifecycle(
             "action": action,
             "path": os.path.abspath(path),
             "changed": changed,
-            "registrationRule": "VirtualBox VM 名称必须以拓扑设备 ID 结尾，例如 AR_Clone_<deviceId>。",
+            "registrationRule": "按 *_Clone_<deviceId> 匹配已注册虚拟机。",
             "devices": records,
             "power": action_result,
         })
     except (power.PowerError, TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
         return _failure(exc)
+    finally:
+        _lifecycle_lock.release()
 
 
 @mcp.tool()

@@ -10,15 +10,14 @@ lab devices through their console ports.
 
 当前主仓库由 GitHub 用户 [kungco](https://github.com/kungco) 所有、维护和发布。Python 包名与命令继续使用 `ensp-mcp`，以保持现有 Codex 配置兼容。
 
-当前版本 **1.5.0**，共 23 个 MCP 工具。本版增加统一设备生命周期管理、设备批量重命名、板卡查询、VirtualBox
-关机状态轮询和 eNSP GUI 权限模式说明，并保留 eNSP/VirtualBox/镜像启动前诊断、
-原生分区背景框和文字避让。
+当前版本 **1.6.0**，共 24 个 MCP 工具。可直接从 Codex 首次启动独立 AR2220 控制台，
+也可以预览并批量修改已有拓扑中的坐标、终端参数和连线。
 详见 [更新记录](CHANGELOG.md) 与
 [开发及验收说明](docs/DEVELOPMENT.md) 以及
 [管理员模式运行验收记录](docs/ADMIN_RUNTIME_VALIDATION.md)。
 
-拓扑侧全是离线的文件操作，不用开 eNSP；设备侧走 eNSP 的 console 端口，
-要求 eNSP 已启动、目标设备已开机。
+拓扑编辑为离线文件操作。设备命令需要可用的 console。独立 AR2220 可以不打开 eNSP
+客户端，**仅支持控制台，不转发拓扑链路流量**。需要跨设备通信时请使用 eNSP 原生运行环境。
 
 ## 能干什么
 
@@ -44,10 +43,11 @@ cd ensp-mcp
 python -m pip install -e .
 ```
 
-也可以从 GitHub Releases 下载 wheel 后安装：
+也可以在本地构建并安装 wheel。
 
 ```powershell
-python -m pip install .\ensp_mcp-1.5.0-py3-none-any.whl
+uv build --wheel
+python -m pip install .\dist\ensp_mcp-1.6.0-py3-none-any.whl
 ```
 
 在 MCP 客户端配置文件中注册：
@@ -77,10 +77,11 @@ list_models          看型号、接口和选择建议；普通防火墙默认 U
 topo_create          建一个空拓扑
 topo_add_devices     批量加设备
 topo_connect         批量连线
+topo_edit            按需移动设备、修改终端参数、改接已有连线
 topo_layout          自动摆开；需要时生成分区背景和标题
 topo_validate        检查
 topo_render          （可选）出辅助预览图
-  ↓ 在 eNSP 里打开，全选启动设备
+  ↓ 需要链路转发时在 eNSP 中启动，独立 AR2220 控制台可用 topo_lifecycle
 device_push_config   灌配置
 device_probe         ping 一下验证
 ```
@@ -108,17 +109,37 @@ device_probe         ping 一下验证
 | `topo_remove_cards` | 删除未连线的板卡，禁止删除最后一块板卡 |
 | `topo_cards` | 查询 card 格式设备的槽位、板卡型号、端口数和占用情况 |
 | `topo_connect` | 批量连线，接口可写名字也可省略让它自动挑空闲口 |
-| `topo_remove` | 删设备或断连线 |
+| `topo_edit` | 移动设备、局部修改终端设置、换端口或线型、改接设备，支持预览和批量交换端口 |
+| `topo_remove` | 删设备或断连线，指定端口可只删除一条平行线 |
 | `topo_rename` | 批量重命名设备，保留设备 ID、接口和链路 |
 | `topo_layout` | `layered` / `tree` / `grid` / `ring` 四种普通布局，也可按 `zones` 生成原生分区背景和标题 |
 | `topo_validate` | 重名、接口越界、一口多连、console 冲突、孤立设备、图标/文字/分区碰撞和条件型号风险 |
 | `topo_power` | 把设备 bootmode 设为启动或停止意图，或检查 console 是否可达 |
-| `topo_lifecycle` | 按拓扑设备 ID 关联 eNSP 动态克隆，统一查询、启动、停止和同步 bootmode |
+| `topo_lifecycle` | 关联已有 eNSP 克隆，或首次创建独立 AR2220，统一查询、启动、停止和同步 bootmode |
 | `virtualbox_power` | 直接查询、启动、ACPI 关机或强制关闭已注册的 VirtualBox 克隆机 |
 | `topo_render` | 可选的 Pillow PNG 辅助示意图 |
 | `topo_export` | 导出 Mermaid / draw.io / CSV |
 
-分区示例：
+#### 精确修改已有拓扑
+
+向 `topo_edit` 传入下列参数，先预览 PC1 的新位置、IP 和 AR1 的新接口。确认后将
+`dry_run` 改为 `false` 再调用。任何一项校验失败，整个批次都不会写入。
+
+```json
+{
+  "path": "D:/lab/campus.topo",
+  "dry_run": true,
+  "devices": [{"name":"PC1","x":410,"y":165,"settings":{"ip":"192.0.2.10","mask":"255.255.255.0"}}],
+  "links": [{"match":{"from":"AR1","to":"PC1","fromPort":0},"set":{"fromPort":1}}]
+}
+```
+
+`match` 按原拓扑匹配，支持反向查找。平行线需补充端口以唯一定位。`set` 可含
+`from`、`to`、`fromPort`、`toPort`、`lineType`。更换设备时默认分配新设备的空闲口。
+把 `set` 替换为 `"remove": true` 可单独断开匹配的线。`topo_remove` 只给两端名称
+会删除双方全部连线。终端设置按型号支持 IP、掩码、网关及 DNS，保留其他参数。
+
+#### 分区示例
 
 ```json
 {
@@ -198,9 +219,8 @@ PC、Server、STA、Cloud、HUB 这些没有 console，只能在 eNSP 界面里�
 **Cloud。** 它的接口是在 eNSP 界面里手工添加并绑定真实网卡的，`.topo` 里
 接口数写作 0。连线时按序号给（0、1、2……），校验会提醒你去界面里补配置。
 
-**设备开关机。** eNSP 启动部分设备时会动态克隆 VirtualBox 模板机，实例名
-不固定。MCP 先做只读预检，最终启动仍在 eNSP 界面完成；预检通过也不等同于
-镜像已经完成真实启动验收。
+**设备开关机。** `environment_check` 只做环境预检。设备运行以 `topo_lifecycle`
+的状态、控制台响应和实际命令结果为准。
 
 **文件格式。** eNSP 写出的 `.topo` 声明 `encoding="UNICODE"` 但实际是
 UTF-8、CRLF 换行。本工具按同样的形态写回，读的时候两种编码都认。
@@ -215,18 +235,27 @@ GB18030。接口与线型校验不替代真实设备的启动和连通性验收�
 原生分区标注的视觉等价。
 
 `topo_power` 的 `start` 和 `stop` 会修改 `.topo` 中设备的 `bootmode`，供 eNSP
-重新加载拓扑时使用。`status` 只检查 console TCP 端口。eNSP 没有公开的本地
-电源控制 API，因此该工具不会直接终止 eNSP 或 VirtualBox 进程。真实启动和
-关机仍由 eNSP 界面完成。
+重新加载拓扑时使用。`status` 只检查 console TCP 端口。
 
-`topo_lifecycle` 适合已经由 eNSP GUI 创建动态克隆的拓扑。它按 VM 名称末尾的
-设备 ID 关联拓扑设备，例如 `AR_Clone_<deviceId>`，再统一执行 VirtualBox
-启动、状态查询或关闭，并在操作成功后同步 `bootmode`。没有匹配动态克隆时，
-启动和关闭会明确返回 `unregistered`，提示先在 eNSP 中启动设备创建克隆。
-返回值中的 `ok` 表示 VirtualBox 命令已成功执行，`completed` 表示目标状态
-已经实际达到。ACPI 关机超时时可能出现 `ok=true`、`completed=false`，此时
-应读取 `stateAfter` 和 `hint`，确认后再使用 `hard_stop`。
-该工具不会操作 `*_Base` 模板，也不会模拟 eNSP GUI 的克隆创建流程。
+### 在 Codex 首次启动 AR2220
+
+在 Windows 上安装匹配的 eNSP 与 VirtualBox 后，对有默认三接口 AR2220 的拓扑调用
+`topo_lifecycle`。将 `AR1` 换成拓扑中的设备名。
+
+```json
+{"path":"D:/lab/campus.topo","action":"start","devices":["AR1"],"timeout":90}
+```
+
+- 已有克隆时按 `*_Clone_<deviceId>` 匹配并复用。没有克隆时，仅在显式指定
+  `devices` 的 `start` 请求中创建独立实例。传 `auto_create:false` 可以禁用创建。
+- 支持的本地备份来自 eNSP 1.3.00.100。每台独立实例初始占用约 150 MB，使用 NAT，
+  控制和 console 端口仅绑定本机。其他镜像布局、非默认板卡或不支持的型号不会自动创建。
+- 独立实例的 `created` 表示本次创建，`vrpReady` 表示 VRP 提示符已经响应。
+  `completed=false` 时先看 `bootPhase`、`stateAfter` 和 `hint`。等待超时后可查询
+  `status`，就绪后重复 `start` 同步 `bootmode`，不会重复创建。
+- 启动完成后用 `device_exec` 执行 `display version`。结束时将动作改为 `stop`，
+  独立实例通过释放控制通道关机，保留磁盘供下次复用。必要时确认后再调用 `hard_stop`。
+  详见[独立启动的限制与实测记录](docs/FIRST_BOOT.md)。
 
 `virtualbox_power` 面向已经由 eNSP 注册的克隆机。它支持 `status`、`start`、
 `stop` 和 `hard_stop`，分别对应状态查询、headless 启动、ACPI 关机和强制断电。
@@ -234,7 +263,7 @@ GB18030。接口与线型校验不替代真实设备的启动和连通性验收�
 `vm_names` 或 `name_prefix`。返回结果包含 `stateBefore` 和 `stateAfter`，
 并始终拒绝操作 `*_Base` 基机模板。
 `stop` 会在 ACPI 请求后轮询实际状态，超时仍运行时返回 `hint`，提示确认后使用
-`hard_stop`。eNSP 负责创建动态克隆机的场景仍需先在 eNSP 中完成设备初始化。
+`hard_stop`。独立 AR 实例启动需要串口初始化，请始终使用 `topo_lifecycle`。
 
 `topo_add_cards` 和 `topo_remove_cards` 面向 XML 使用 `slot id` 和
 `slotIndex/cardIndex/interfaceIndex` 的 card 格式设备，例如 CE6800、CE12800、

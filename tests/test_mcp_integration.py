@@ -98,7 +98,7 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=20)) as client:
                         await client.initialize()
                         tools = await client.list_tools()
-                        self.assertEqual(len(tools.tools), 23)
+                        self.assertEqual(len(tools.tools), 24)
                         self.assertIn("environment_check", {tool.name for tool in tools.tools})
                         for tool in tools.tools:
                             if tool.name in ('device_exec', 'device_push_config', 'device_fetch_config', 'device_probe'):
@@ -110,6 +110,7 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertIn('models', tool.inputSchema['properties'])
                             if tool.name == 'topo_lifecycle':
                                 self.assertIn('probe_console', tool.inputSchema['properties'])
+                                self.assertIn('auto_create', tool.inputSchema['properties'])
 
                         async def call(name, args, ok=True):
                             response = await client.call_tool(name, args)
@@ -122,6 +123,10 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         await call('topo_create', {'path':topo})
                         await call('topo_add_devices', {'path':topo, 'devices':[{'model':'S5700','name':'Core'}, {'model':'PC','name':'PC1'}]})
                         await call('topo_connect', {'path':topo, 'links':[{'from':'Core','to':'PC1'}]})
+                        edited = await call('topo_edit', {'path':topo, 'devices':[{'name':'PC1','x':200}],
+                            'links':[{'match':{'from':'Core','to':'PC1'},'set':{'fromPort':1}}]})
+                        self.assertEqual(edited['devices'][0]['x'], 200)
+                        self.assertNotEqual(edited['links'][0]['before'], edited['links'][0]['after'])
                         renamed = await call('topo_rename', {'path':topo, 'devices':[{'from':'Core','to':'Core-Renamed'}]})
                         self.assertEqual(renamed['renamed'][0]['to'], 'Core-Renamed')
                         await call('topo_layout', {'path':topo})

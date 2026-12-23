@@ -98,13 +98,14 @@ def _wait_for_poweroff(manager: str, vm: dict, timeout: float) -> tuple[str | No
     started = time.monotonic()
     deadline = started + max(0.0, timeout)
     current = _state_after(manager, vm)
-    while current == "running" and time.monotonic() < deadline:
+    while current in {"running", "stopping", "saving"} and time.monotonic() < deadline:
         time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
         current = _state_after(manager, vm)
     return current, round(time.monotonic() - started, 3)
 
 
-def power(action: str, vm_names: list[str] | None = None, name_prefix: str = "", timeout: float = 45.0) -> dict:
+def power(action: str, vm_names: list[str] | None = None, name_prefix: str = "", timeout: float = 45.0,
+          *, device_ids: set[str] | None = None) -> dict:
     """Control registered VirtualBox guests, excluding eNSP base templates."""
     if action not in {"status", "start", "stop", "hard_stop"}:
         raise PowerError("action 只能是 status / start / stop / hard_stop。")
@@ -115,6 +116,11 @@ def power(action: str, vm_names: list[str] | None = None, name_prefix: str = "",
     if not manager or not Path(manager).is_file():
         raise PowerError("未找到 VBoxManage.exe。")
     selected = _select(_vm_list(manager), vm_names or [], name_prefix.strip(), include_all=action == "status")
+    if device_ids is not None:
+        selected = [vm for vm in selected if vm["name"].casefold().rsplit("_clone_", 1)[-1] in device_ids
+                    and "_clone_" in vm["name"].casefold()]
+    if action == "start" and any(vm["name"].startswith("MCP_AR_Clone_") for vm in selected):
+        raise PowerError("独立 AR 克隆需要串口初始化，请使用 topo_lifecycle 启动。")
     if action in {"start", "stop", "hard_stop"} and not selected:
         raise PowerError("没有匹配到可操作的虚拟机。请提供 vm_names 或 name_prefix。")
     results = []

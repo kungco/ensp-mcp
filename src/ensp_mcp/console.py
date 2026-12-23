@@ -153,6 +153,7 @@ class Console:
     prompt: Prompt | None = None
     last_used: float = field(default_factory=time.monotonic)
     pending_changes: bool = False
+    single_cr: bool = False
 
     @property
     def alive(self) -> bool:
@@ -177,7 +178,8 @@ class Console:
 
     def _write(self, text: str) -> None:
         assert self.writer is not None
-        self.writer.write(text)
+        # The standalone AR console interprets CRLF as two separate submissions.
+        self.writer.write(text.replace("\r\n", "\r") if self.single_cr else text)
 
     # -- 建链 ---------------------------------------------------------------
 
@@ -486,6 +488,7 @@ class ConsolePool:
         host: str = DEFAULT_HOST,
         credentials: tuple[str, str] | None = None,
         new_password: str = "",
+        single_cr: bool = False,
     ) -> Console:
         key = (host, port)
         console = self._consoles.get(key)
@@ -496,7 +499,7 @@ class ConsolePool:
             await console.close()
             self._consoles.pop(key, None)
 
-        console = Console(host=host, port=port)
+        console = Console(host=host, port=port, single_cr=single_cr)
         await console.open(credentials=credentials, new_password=new_password)
         self._consoles[key] = console
         if self._reaper is None or self._reaper.done():

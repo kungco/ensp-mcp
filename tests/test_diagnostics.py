@@ -23,7 +23,7 @@ class DiagnosticTests(unittest.TestCase):
             env={**os.environ, 'PYTHONPATH':str(ROOT / 'src'), 'PYTHONIOENCODING':'utf-8'},
             capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['version'], '1.5.0')
+        self.assertEqual(json.loads(result.stdout)['version'], '1.6.0')
 
     def test_doctor_missing_topology_exit_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -36,7 +36,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_runtime_and_version(self):
         status = inspect_environment()
         self.assertTrue(status['ok'])
-        self.assertEqual(status['version'], '1.5.0')
+        self.assertEqual(status['version'], '1.6.0')
         self.assertEqual(status['modelCount'], 43)
 
     def test_same_count_different_card_slot_detected(self):

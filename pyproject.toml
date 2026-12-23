@@ -1,6 +1,6 @@
 [project]
 name = "ensp-mcp"
-version = "1.5.0"
+version = "1.6.0"
 description = "eNSP 一站式 MCP —— 拓扑搭建 + 设备配置"
 readme = "README.md"
 requires-python = ">=3.10"
