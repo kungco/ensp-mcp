@@ -8,6 +8,8 @@
 An unofficial MCP server for building Huawei eNSP topologies and configuring
 lab devices through their console ports.
 
+当前主仓库由 GitHub 用户 [kungco](https://github.com/kungco) 所有、维护和发布。Python 包名与命令继续使用 `ensp-mcp`，以保持现有 Codex 配置兼容。
+
 当前版本 **1.3.0**，共 21 个 MCP 工具。本版增加板卡查询、VirtualBox
 关机状态轮询和 eNSP GUI 权限模式说明，并保留 eNSP/VirtualBox/镜像启动前诊断、
 原生分区背景框和文字避让。
@@ -263,9 +265,9 @@ python examples/e2e_lab.py run --directory ./work/e2e-lab
 及 eNSP 官方没有隶属或授权关系。Huawei、eNSP 及相关产品名称归各自权利人
 所有。
 
-本仓库基于上游项目 [Heaxu/ensp-mcp](https://github.com/Heaxu/ensp-mcp) 继续维护，
-保留原项目的版权和 MIT 许可声明。
+当前主仓库由 `kungco` 独立维护。项目代码基于上游项目 [Heaxu/ensp-mcp](https://github.com/Heaxu/ensp-mcp) 继续演进，
+并保留原项目的版权和 MIT 许可声明。
 
 仓库不包含 eNSP、VirtualBox、USG6000V/SVRP 镜像或其他厂商软件。请从合法
 来源自行取得所需软件和镜像，并遵守相应许可。问题和改进建议可提交到
-[GitHub Issues](https://github.com/kungco/ensp-mcp/issues)。\n
+[GitHub Issues](https://github.com/kungco/ensp-mcp/issues)。

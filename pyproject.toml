@@ -5,7 +5,7 @@ description = "eNSP 一站式 MCP —— 拓扑搭建 + 设备配置"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-authors = [{ name = "Heaxu" }]
+authors = [{ name = "kungco" }]
 maintainers = [{ name = "kungco" }]
 keywords = ["ensp", "huawei", "mcp", "network-automation", "topology"]
 classifiers = [
@@ -32,6 +32,7 @@ ensp-mcp-doctor = "ensp_mcp.doctor:main"
 Homepage = "https://github.com/kungco/ensp-mcp"
 Repository = "https://github.com/kungco/ensp-mcp"
 Issues = "https://github.com/kungco/ensp-mcp/issues"
+Maintainer = "https://github.com/kungco"
 Upstream = "https://github.com/Heaxu/ensp-mcp"
 
 [build-system]
