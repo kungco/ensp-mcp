@@ -108,6 +108,24 @@ def strip_echo(output: str, command: str) -> str:
     return "\n".join(lines).strip("\n")
 
 
+def _interrupted_ip_brief(body: str, command: str) -> int | None:
+    """Recognize a VRP read-only reply when a link notification broke its echo."""
+    if command.strip().lower() != "display ip interface brief" or "%%01IFNET/" not in body:
+        return None
+    start = body.find("*down: administratively down")
+    if start < 0 or "%%01IFNET/" not in body[:start]:
+        return None
+    table = re.search(r"(?m)^Interface[ \t]+IP Address/Mask[ \t]+Physical[ \t]+Protocol\n",
+                      body[start:])
+    if not table:
+        return None
+    rows = body[start + table.end():].splitlines()
+    if rows and all(re.fullmatch(r"\S+\s+(?:unassigned|[\d.]+/\d+)\s+[*^]?(?:up|down)"
+                                 r"\s+(?:up|down)(?:\([sl]\))?", row) for row in rows):
+        return start
+    return None
+
+
 def strip_prompt(output: str) -> str:
     """去掉结尾那个提示符。"""
     match = _PROMPT_RE.search(output)
@@ -223,7 +241,7 @@ class Console:
             try:
                 data = await asyncio.wait_for(self.reader.read(4096), min(0.5, max(0.001, deadline - time.monotonic())))
             except asyncio.TimeoutError:
-                if not buffer.strip() and wakeups < 3:
+                if (not buffer.strip() or (self.single_cr and not answers)) and wakeups < 3:
                     self._write("\r\n")
                     await self.writer.drain()
                     wakeups += 1
@@ -311,8 +329,12 @@ class Console:
             raise ValueError("confirm 只能是 Y / N / YES / NO。")
         raw = ""
         hostname = self.prompt.hostname if self.prompt else None
+        echo = re.compile(r"(?:^|[\n>\]])[ \t]*" + re.escape(command.strip())
+                          + r"[ \t]*(?:\n|$)") if self.single_cr else None
         async def exchange():
             nonlocal raw
+            if self.single_cr:
+                await self._drain_idle(idle=0.05, cap=0.25)
             self._write(command + "\r\n")
             await self.writer.drain()
             handled = 0
@@ -336,13 +358,33 @@ class Console:
                 else:
                     found = Prompt.parse(tail, hostname)
                     if found:
+                        body = strip_prompt(tail)
+                        if echo is not None:
+                            # A link event can redraw the prompt before this command's
+                            # echo. Never resend the command or consume the next reply.
+                            match = echo.search(body)
+                            offset = match.end() if match else None
+                            if offset is None and self.prompt and found.raw == self.prompt.raw:
+                                offset = _interrupted_ip_brief(body, command)
+                            if offset is None:
+                                continue
+                            if "%%" in body:
+                                extra = await self._drain_idle(idle=0.12, cap=0.4)
+                                if extra:
+                                    raw += extra
+                                    tail = clean_output(raw)
+                                    found = Prompt.parse(tail, hostname)
+                                    if not found:
+                                        continue
+                                    body = strip_prompt(tail)
+                            body = body[offset:]
                         self.prompt = found
                         if found.raw.startswith("[*"):
                             self.pending_changes = True
                         elif found.raw.startswith("[~"):
                             self.pending_changes = False
                         self.last_used = time.monotonic()
-                        return strip_echo(strip_prompt(tail), command)
+                        return strip_echo(body, command)
                     if _MORE_RE.search(raw[handled:]):
                         self._write(" ")
                         handled = len(raw)

@@ -23,12 +23,15 @@ WLAN_BASES = {
     "R250D": "WLAN_SAP_Base",
 }
 LOCAL_EXECUTABLES = {
+    "Router": ("vboxserver/devices/AR/AR/eNSP_Router.exe",),
     "S5700": ("vboxserver/devices/LSW/s5700/eNSP_Switch.exe",),
     "S3700": ("vboxserver/devices/LSW/s3700/eNSP_Switch.exe",),
     "USG5500": (
         "vboxserver/devices/FW/USG5500/eNSP_Firewall.exe",
         "vboxserver/devices/FW/USG5500/flash.dat",
         "vboxserver/devices/FW/USG5500/web.bin",
+        "vboxserver/devices/FW/USG5500/component1/eNSP_FW_P1.exe",
+        "vboxserver/devices/FW/USG5500/component2/eNSP_FW_P2.exe",
     ),
 }
 
@@ -46,12 +49,12 @@ def runtime_kind(model: str) -> str:
         return "ngfw_image"
     if model in LOCAL_EXECUTABLES:
         return "local_simulator"
+    if model == "AP6010":
+        return "retired_ap"
     if model.startswith("AP"):
         return "virtualbox_wlan_ap"
     if model in WLAN_BASES:
         return "virtualbox_wlan"
-    if model == "Router":
-        return "legacy_unknown"
     return "built_in"
 
 
@@ -488,10 +491,9 @@ def _model_check(
         result["ready"] = all(item["present"] for item in files)
         if not result["ready"]:
             result["blockers"].append("本地模拟器或固件文件缺失")
-    elif runtime == "legacy_unknown":
+    elif runtime == "retired_ap":
         result["ready"] = False
-        result["blockers"].append("旧 Router 型号已停止维护，运行依赖无法可靠确认")
-        result["warnings"].append("优先使用 AR 系列，并先检查 VirtualBox")
+        result["blockers"].append("本机验证的 eNSP 版本已不再支持 AP6010，请选择兼容型号。")
     elif runtime == "unknown":
         result["ready"] = False
         result["blockers"].append("内置目录中没有该型号，无法判断启动依赖")

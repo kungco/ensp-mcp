@@ -21,6 +21,10 @@ class PreflightTests(unittest.TestCase):
         fw.mkdir(parents=True)
         for name in ("eNSP_Firewall.exe", "flash.dat", "web.bin"):
             (fw / name).write_bytes(b"present")
+        for i in (1, 2):
+            component = fw / f"component{i}"
+            component.mkdir()
+            (component / f"eNSP_FW_P{i}.exe").write_bytes(b"present")
 
     def ensp_record(self):
         return {
@@ -108,6 +112,9 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(result["readyForTopology"])
         self.assertTrue(result["modelChecks"][0]["ready"])
         self.assertEqual(result["modelChecks"][0]["runtime"], "local_simulator")
+        (self.home / "vboxserver/devices/FW/USG5500/component2/eNSP_FW_P2.exe").unlink()
+        missing = self.inspect(["USG5500"], healthy=False, hypervisor=True)
+        self.assertFalse(missing["modelChecks"][0]["ready"])
 
     def test_registered_ngfw_image_can_pass_known_preconditions(self):
         database = self.home / "plugin" / "ngfw" / "Database"

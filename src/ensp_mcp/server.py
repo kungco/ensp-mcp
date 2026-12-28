@@ -20,7 +20,8 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from . import annotations, catalog, console, doctor, edit, export, firstboot, layout, power, render, validate, xmlio
+from . import annotations, catalog, console, doctor, edit, export, firstboot, layout, power, render, validate, wire, xmlio
+from . import native
 from .topo import Topology, TopologyError, card_inventory
 
 pool = console.ConsolePool()
@@ -104,6 +105,7 @@ def list_models(category: str = "", model: str = "", topo_path: str = "") -> str
         if model:
             spec = catalog.get_model(model)
             payload = spec.describe()
+            payload["lifecycle"] = firstboot.capability(spec.name)
             payload["advisory"] = catalog.advisory(spec.name)
             if spec.settings_kind:
                 payload["settingsFields"] = list(
@@ -128,6 +130,7 @@ def list_models(category: str = "", model: str = "", topo_path: str = "") -> str
                     "portCount": spec.port_count,
                     "portsPreview": [p.name for p in spec.ports[:3]],
                     "hasConsole": spec.has_console,
+                    "lifecycle": firstboot.capability(spec.name),
                     "note": spec.note,
                     "advisory": catalog.advisory(spec.name),
                 }
@@ -1182,9 +1185,15 @@ async def topo_lifecycle(
 
     action 为 status、start、stop 或 hard_stop。工具按照 eNSP 动态克隆的命名
     规则，将 VirtualBox VM 名称末尾的拓扑设备 ID 与 .topo 中的设备关联。
-    start 显式传 devices 时，没有动态克隆的默认 AR2220 会从本机 eNSP 出厂备份
-    创建独立控制台实例（Windows，约 150 MB/台，建议 timeout=90）。仅支持本机，
-    不接入 GUI 或转发链路。传 auto_create=false 禁用创建。不会操作 *_Base 模板。
+    单台启停指定 devices=["设备名"]。先查 list_models 的 lifecycle.standalone。
+    start 显式传 devices 时，支持的 AR 与 WLAN 型号可从本机出厂备份
+    创建独立控制台实例（Windows，建议 timeout=120）。S5700、S3700、Router 和 USG5500
+    使用本机模拟器进程，stop 与 hard_stop 都会结束实例进程，不自动保存配置。
+    USG5500 每台主机限一个独立实例，运行时独占保护 TCP 80，使用本机 10198 和拓扑 console 端口。
+    devices 可显式指定多台，原生进程逐台启动。独立 AR2220、S5700 和 S3700 可按同一
+    拓扑的连线转发以太网帧，network 返回各链路状态和双向帧计数。交换机启动前请先连线，
+    运行中新增未初始化端口需重启对应交换机。独立实例不接入 GUI。
+    传 auto_create=false 禁用创建。不会操作 *_Base 模板。
 
     独立启动要求 VRP 响应才报告 completed 并写入 bootmode。stop
     和 hard_stop 会关闭 MCP 保持的 console 会话。status 只读检查 VM 和可选
@@ -1215,7 +1224,9 @@ async def topo_lifecycle(
                 or len({dev.dev_id.casefold() for dev in topo.devices}) != len(topo.devices)
                 or len({dev.name.casefold() for dev in topo.devices}) != len(topo.devices)):
             return _err("设备 ID 为空、名称或选择重复，无法安全操作。")
-        inventory = await asyncio.to_thread(power.power, "status", device_ids=ids)
+        vm_ids = {d.dev_id.casefold() for d in selected
+                  if d.com_port and firstboot.capability(d.model)["registeredClone"]}
+        inventory = await asyncio.to_thread(power.power, "status", device_ids=vm_ids) if vm_ids else {}
         registered_vms = inventory.get("vms", [])
         by_device: dict[str, dict] = {}
         standalone = []
@@ -1229,8 +1240,19 @@ async def topo_lifecycle(
                 "consolePort": device.com_port or None,
                 "bootmode": device.bootmode,
             }
-            if not device.com_port:
-                record.update(ok=True, registered=False, state="not_applicable")
+            cap = firstboot.capability(device.model)
+            record["lifecycle"] = cap
+            if device.model in native.PORTS and device.com_port:
+                if host not in ("127.0.0.1", "localhost"):
+                    return _err("原生实例只支持本机控制台。")
+                record.update(mode="native", registered=False)
+                standalone.append((device, None, record))
+                records.append(record)
+                continue
+            if not cap["registeredClone"] or not device.com_port:
+                state = "not_applicable" if cap["backend"] == "built_in" else "unsupported"
+                record.update(ok=action == "status", registered=False, state=state,
+                              hint=cap["hint"] if not cap["registeredClone"] else "该设备缺少 console 端口。")
                 records.append(record)
                 continue
             suffix = "_clone_" + device.dev_id.casefold()
@@ -1243,17 +1265,13 @@ async def topo_lifecycle(
                     f"设备 {device.name!r} 匹配到多个 eNSP 动态克隆："
                     f"{', '.join(vm['name'] for vm in matches)}。"
                 )
-            if matches and device.model == "AR2220" and matches[0]["name"].casefold() not in {
-                "ar" + suffix, "mcp_ar" + suffix
-            }:
+            if matches and not firstboot.valid_clone(device.model, matches[0]["name"], suffix):
                 return _err(f"{device.name} 存在未知来源的同 ID 虚拟机，拒绝操作。")
             create = (not matches and action == "start" and auto_create and devices is not None
-                      and device.model == "AR2220")
-            if create or (matches and matches[0]["name"].casefold().startswith(firstboot.PREFIX.casefold())):
+                      and cap["standalone"])
+            if create or (matches and matches[0]["name"].casefold().startswith(("mcp_ar_clone_", "mcp_wlan_clone_"))):
                 if host not in ("127.0.0.1", "localhost"):
-                    return _err("独立 AR 控制台只支持 127.0.0.1 或 localhost。")
-                if action == "start" and sum(d.com_port == device.com_port for d in topo.devices) != 1:
-                    return _err(f"{device.name} 的 console 端口与其他设备重复。")
+                    return _err("独立控制台只支持 127.0.0.1 或 localhost。")
                 vm = None if create else matches[0]
                 record.update(registered=bool(vm), mode="standalone", created=False)
                 standalone.append((device, vm, record))
@@ -1265,8 +1283,7 @@ async def topo_lifecycle(
                     registered=False,
                     state="unregistered",
                     registrationRequired=True,
-                    hint=("显式指定 devices 并使用 start 和 auto_create=true 可首次启动独立 AR2220。"
-                          if device.model == "AR2220" else "该型号需先由 eNSP 创建并注册动态克隆。"),
+                    hint=cap["hint"],
                 )
                 records.append(record)
                 continue
@@ -1286,6 +1303,16 @@ async def topo_lifecycle(
             )
             records.append(record)
 
+        if action != "status":
+            for device in selected:
+                if device.com_port and sum(d.com_port == device.com_port for d in topo.devices) != 1:
+                    return _err(f"{device.name} 的 console 端口与其他设备重复。")
+        if action == "start" and standalone:
+            if any(d.model in wire.PORT_COUNTS for d, _, _ in standalone):
+                wire.topology(path)
+            macs = [d.system_mac.casefold() for d, _, _ in standalone if d.system_mac]
+            if len(macs) != len(set(macs)):
+                return _err("所选独立设备的 MAC 地址不能重复。")
         action_result = None
         if action in {"stop", "hard_stop"}:
             for item in by_device.values():
@@ -1313,15 +1340,29 @@ async def topo_lifecycle(
                     stateAfter=result.get("stateAfter"),
                 )
 
-        for device, vm, record in standalone:
+        # Some native simulator builds exit on overlapping cold starts.
+        native_slots = asyncio.Semaphore(1 if action == "start" else 4)
+
+        async def manage_one(device, vm, record):
             try:
+                if record["mode"] == "native":
+                    async with native_slots:
+                        record.update(await asyncio.to_thread(native.manage, device, action, timeout, path,
+                                                              auto_create and devices is not None))
+                    if action in {"stop", "hard_stop"} and record.get("stateBefore") == "running":
+                        record["sessionClosed"] = await pool.close(device.com_port, host)
+                    return
                 if vm and action in {"stop", "hard_stop"}:
                     firstboot.ownership(device, vm)
                     record["sessionClosed"] = await pool.close(device.com_port, host)
                 record.update(await asyncio.to_thread(firstboot.manage, inventory["manager"], device,
-                                                      vm, action, timeout))
+                                                      vm, action, timeout, os.path.abspath(path)))
             except (power.PowerError, OSError, KeyError, TypeError, ValueError) as exc:
                 record.update(ok=False, state="error", error=str(exc))
+
+        # Bound simultaneous cold starts to keep memory and VBox RPC usage predictable.
+        for index in range(0, len(standalone), 4):
+            await asyncio.gather(*(manage_one(*item) for item in standalone[index:index + 4]))
 
         changed = 0
         for device, record in zip(selected, records):
@@ -1338,7 +1379,17 @@ async def topo_lifecycle(
         if changed:
             try:
                 with _file_lock:
-                    _save(topo, path)
+                    # A cold start can take minutes. Preserve unrelated edits made meanwhile.
+                    current = _load(path)
+                    for device, record in zip(selected, records):
+                        if not record.get("ok") or action == "status":
+                            continue
+                        latest = current.find(device.name)
+                        if (latest.dev_id, latest.model, latest.com_port, latest.system_mac) != (
+                                device.dev_id, device.model, device.com_port, device.system_mac):
+                            raise TopologyError(f"{device.name} 在启停期间发生变化，未写入。")
+                        latest.bootmode = device.bootmode
+                    _save(current, path)
             except (TopologyError, OSError) as exc:
                 return _err(f"电源操作已执行，但 bootmode 写入失败：{exc}",
                             devices=records, completed=False, bootmodeSynced=False)
@@ -1347,7 +1398,7 @@ async def topo_lifecycle(
             probes = []
             for record in records:
                 if record.get("registered") and record.get("stateAfter") == "running" and record.get("consolePort"):
-                    if record.get("mode") == "standalone":
+                    if record.get("mode") in {"standalone", "native"}:
                         record["consoleReachable"] = record.get("vrpReady", False)
                     else:
                         probes.append((record, _probe_console(host, record["consolePort"])))
@@ -1357,22 +1408,34 @@ async def topo_lifecycle(
         for record in records:
             if not record.get("ok"):
                 record["completed"] = False
-            elif action == "status" or record.get("state") == "not_applicable":
+            elif action == "status":
                 record["completed"] = True
             elif action == "start":
                 record["completed"] = record.get("stateAfter") == "running" and record.get("vrpReady", True)
             else:
                 record["completed"] = record.get("stateAfter") in {"poweroff", "aborted", "saved"}
         completed = all(record.get("completed", False) for record in records)
+        network = wire.snapshot(path)
+        if action == "start" and any(r.get("vrpReady") and r.get("networkCapable") for r in records):
+            targets = {r["name"] for r in records if r.get("vrpReady") and r.get("networkCapable")}
+            limit = 25 if any(r.get("wiredPorts") for r in records) else 8
+            deadline = time.monotonic() + min(limit, timeout)
+            while time.monotonic() < deadline and not network["errors"]:
+                if network["active"] and all(link["up"] for link in network["links"]
+                                             if {link["from"], link["to"]} <= targets):
+                    break
+                await asyncio.sleep(0.25)
+                network = wire.snapshot(path)
         return _dump({
             "ok": overall,
             "completed": completed,
             "action": action,
             "path": os.path.abspath(path),
             "changed": changed,
-            "registrationRule": "按 *_Clone_<deviceId> 匹配已注册虚拟机。",
+            "registrationRule": "按型号和 *_Clone_<deviceId> 匹配 VM，原生独立实例核对拓扑路径与设备归属。",
             "devices": records,
             "power": action_result,
+            "network": network,
         })
     except (power.PowerError, TopologyError, KeyError, TypeError, ValueError, OSError) as exc:
         return _failure(exc)

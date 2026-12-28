@@ -19,9 +19,52 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await device.send('display version'), 'Huawei VRP')
         self.assertEqual(device.prompt.hostname, 'Core-1')
 
+    async def test_standalone_ignores_link_event_prompt_before_echo(self):
+        device = self.device([asyncio.TimeoutError(), "\r\nHuawei %%01IFNET/4/LINK_STATE: UP\r\n<Core-1>",
+                              "return\r\n<Core-1>",
+                              "display clock\r\n12:00:00\r\n<Core-1>"])
+        device.single_cr = True
+        self.assertEqual(await device.send("display clock"), "12:00:00")
+        self.assertEqual(device.writer.sent, ["display clock\r"])
+
+    async def test_link_event_breaks_read_only_echo(self):
+        table = ("*down: administratively down\r\n^down: standby\r\n"
+                 "Interface    IP Address/Mask   Physical   Protocol\r\n"
+                 "NULL0        unassigned        up         up(s)\r\n"
+                 "Vlanif1      192.0.2.2/30      up         up\r\n")
+        device = self.device([asyncio.TimeoutError(),
+                              "display ip int\r\nHuawei %%01IFNET/4/LINK_STATE: UP\r\n<Core-1>",
+                              "erface brief\r\n" + table + "<Core-1>", asyncio.TimeoutError()])
+        device.single_cr = True
+        self.assertEqual(await device.send("display ip interface brief"), console.clean_output(table))
+        self.assertEqual(device.writer.sent, ["display ip interface brief\r"])
+
+    async def test_link_event_cannot_confirm_write_or_incomplete_table(self):
+        prefix = ("%%01IFNET/4/LINK_STATE: UP\r\n*down: administratively down\r\n"
+                  "Interface   IP Address/Mask   Physical   Protocol\r\n")
+        row = "Vlanif1   192.0.2.2/30   up   up\r\n"
+        for cmd, tail in [("shutdown", row + "<Core-1>"),
+                          ("display ip interface brief", "<Core-1>"),
+                          ("display ip interface brief", row + "<Other>")]:
+            with self.subTest(cmd=cmd, tail=tail):
+                device = self.device([asyncio.TimeoutError(), prefix + tail, ""])
+                device.single_cr = True
+                writer = device.writer
+                with self.assertRaises(console.ConsoleError) as caught:
+                    await device.send(cmd)
+                self.assertEqual(caught.exception.code, "disconnected")
+                self.assertEqual(writer.sent, [cmd + "\r"])
+
     async def test_split_prompt(self):
         device = self.device(['display version\r\nVRP\r\n<Co', 're-1>'])
         self.assertEqual(await device.send('display version'), 'VRP')
+
+    async def test_local_startup_messages_do_not_block_first_prompt(self):
+        device = self.device(["startup messages\r\n", asyncio.TimeoutError(), "\r\n<Huawei>"])
+        device.single_cr = True
+        await device._authenticate(None, "", 2)
+        self.assertEqual(device.writer.sent, ["\r"])
+        self.assertEqual(device.prompt.hostname, "Huawei")
 
     async def test_timeout_closes_connection_with_partial_output(self):
         device = self.device(['display version\r\npartial'])

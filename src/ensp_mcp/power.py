@@ -98,7 +98,9 @@ def _wait_for_poweroff(manager: str, vm: dict, timeout: float) -> tuple[str | No
     started = time.monotonic()
     deadline = started + max(0.0, timeout)
     current = _state_after(manager, vm)
-    while current in {"running", "stopping", "saving"} and time.monotonic() < deadline:
+    # VBox can briefly lock its settings during concurrent shutdown. A missing
+    # read is not evidence of power-off. Retry the read, never the command.
+    while current in {None, "running", "stopping", "saving"} and time.monotonic() < deadline:
         time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
         current = _state_after(manager, vm)
     return current, round(time.monotonic() - started, 3)
@@ -119,8 +121,8 @@ def power(action: str, vm_names: list[str] | None = None, name_prefix: str = "",
     if device_ids is not None:
         selected = [vm for vm in selected if vm["name"].casefold().rsplit("_clone_", 1)[-1] in device_ids
                     and "_clone_" in vm["name"].casefold()]
-    if action == "start" and any(vm["name"].startswith("MCP_AR_Clone_") for vm in selected):
-        raise PowerError("独立 AR 克隆需要串口初始化，请使用 topo_lifecycle 启动。")
+    if action == "start" and any(vm["name"].casefold().startswith(("mcp_ar_clone_", "mcp_wlan_clone_")) for vm in selected):
+        raise PowerError("独立克隆需要串口初始化，请使用 topo_lifecycle 启动。")
     if action in {"start", "stop", "hard_stop"} and not selected:
         raise PowerError("没有匹配到可操作的虚拟机。请提供 vm_names 或 name_prefix。")
     results = []

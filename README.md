@@ -10,14 +10,18 @@ lab devices through their console ports.
 
 当前主仓库由 GitHub 用户 [kungco](https://github.com/kungco) 所有、维护和发布。Python 包名与命令继续使用 `ensp-mcp`，以保持现有 Codex 配置兼容。
 
-当前版本 **1.6.0**，共 24 个 MCP 工具。可直接从 Codex 首次启动独立 AR2220 控制台，
-也可以预览并批量修改已有拓扑中的坐标、终端参数和连线。
+当前版本 **1.11.0**，共 24 个 MCP 工具。支持按设备名独立启停
+[29 种设备](docs/FIRST_BOOT.md)。USG5500 在同一台主机上限一个独立实例。
+独立 AR2220、S5700、S3700 可按拓扑转发以太网帧。双 AR2220、双 S5700、
+S5700 与 S3700 混接，以及两台 AR2220 经 S5700 跨 VLAN 通信均已通过[双向 ping 验收](docs/AR_LINKS.md)。
 详见 [更新记录](CHANGELOG.md) 与
 [开发及验收说明](docs/DEVELOPMENT.md) 以及
 [管理员模式运行验收记录](docs/ADMIN_RUNTIME_VALIDATION.md)。
 
-拓扑编辑为离线文件操作。设备命令需要可用的 console。独立 AR2220 可以不打开 eNSP
-客户端，**仅支持控制台，不转发拓扑链路流量**。需要跨设备通信时请使用 eNSP 原生运行环境。
+设备命令需要可用的 console。独立模式可以不打开 eNSP 客户端。
+**运行中保存拓扑连线会改变这些实例的通信路径。** 预览请用 `topo_edit(dry_run=true)`。
+设备须位于本机同一拓扑。AR2220 需使用 1.7.0 起创建的默认三接口实例。
+交换机请先接线再启动。原端口可在线断开和恢复，启用新端口需重启对应交换机。
 
 ## 能干什么
 
@@ -47,7 +51,7 @@ python -m pip install -e .
 
 ```powershell
 uv build --wheel
-python -m pip install .\dist\ensp_mcp-1.6.0-py3-none-any.whl
+python -m pip install .\dist\ensp_mcp-1.11.0-py3-none-any.whl
 ```
 
 在 MCP 客户端配置文件中注册：
@@ -81,7 +85,7 @@ topo_edit            按需移动设备、修改终端参数、改接已有连�
 topo_layout          自动摆开；需要时生成分区背景和标题
 topo_validate        检查
 topo_render          （可选）出辅助预览图
-  ↓ 需要链路转发时在 eNSP 中启动，独立 AR2220 控制台可用 topo_lifecycle
+topo_lifecycle       显式指定独立设备列表并启动，检查 network.links
 device_push_config   灌配置
 device_probe         ping 一下验证
 ```
@@ -115,7 +119,7 @@ device_probe         ping 一下验证
 | `topo_layout` | `layered` / `tree` / `grid` / `ring` 四种普通布局，也可按 `zones` 生成原生分区背景和标题 |
 | `topo_validate` | 重名、接口越界、一口多连、console 冲突、孤立设备、图标/文字/分区碰撞和条件型号风险 |
 | `topo_power` | 把设备 bootmode 设为启动或停止意图，或检查 console 是否可达 |
-| `topo_lifecycle` | 关联已有 eNSP 克隆，或首次创建独立 AR2220，统一查询、启动、停止和同步 bootmode |
+| `topo_lifecycle` | 按名独立或批量启停 AR、WLAN、S5700、S3700、USG5500 和旧 Router，管理已有克隆、查询状态并同步 bootmode |
 | `virtualbox_power` | 直接查询、启动、ACPI 关机或强制关闭已注册的 VirtualBox 克隆机 |
 | `topo_render` | 可选的 Pillow PNG 辅助示意图 |
 | `topo_export` | 导出 Mermaid / draw.io / CSV |
@@ -175,7 +179,7 @@ VirtualBox 仍会报 raw-mode 错误。诊断会把这种情况单独报为
 
 `USG6000V` 是条件使用型号，通常要另行安装并注册 `vfw_usg.vdi`；只有实验明确
 要求该型号或其独有能力时再选。一般防火墙实验优先 `USG5500`，它使用 eNSP
-自带的本地模拟器和固件。`NE40E`、`CE6800`、`CE12800` 还依赖已注册的
+自带的本地模拟器和固件，支持[独立启停和控制台](docs/FIRST_BOOT.md)。`NE40E`、`CE6800`、`CE12800` 还依赖已注册的
 SVRP 镜像。
 
 ### 设备配置
@@ -237,24 +241,44 @@ GB18030。接口与线型校验不替代真实设备的启动和连通性验收�
 `topo_power` 的 `start` 和 `stop` 会修改 `.topo` 中设备的 `bootmode`，供 eNSP
 重新加载拓扑时使用。`status` 只检查 console TCP 端口。
 
-### 在 Codex 首次启动 AR2220
+### 批量启动与链路互通
 
-在 Windows 上安装匹配的 eNSP 与 VirtualBox 后，对有默认三接口 AR2220 的拓扑调用
-`topo_lifecycle`。将 `AR1` 换成拓扑中的设备名。
+在同一个拓扑中添加两台默认 AR2220，连接 AR1 的 GE0/0/0 与 AR2 的 GE0/0/1。
+向 `topo_lifecycle` 传入以下参数，首次使用会创建两份独立的私有磁盘。
 
 ```json
-{"path":"D:/lab/campus.topo","action":"start","devices":["AR1"],"timeout":90}
+{"path":"D:/lab/pair.topo","action":"start","devices":["AR1","AR2"],"timeout":90}
+```
+
+每批处理最多四台，原生模拟器在同一次请求中逐台启动。结果按请求顺序返回。
+`completed` 表示设备启动是否完成，`network.ready` 表示受支持的直连链路均已握手且无转发错误。
+检查 `network.links` 中的 `up`、`framesForward`、`framesReverse` 及 `network.errors`。
+启动不会自动分配业务 IP。用 `device_exec` 为两端分别配置 `192.0.2.1/30`、
+`192.0.2.2/30`，再用 `device_probe` 双向 ping。详见[联网实验与验收结果](docs/AR_LINKS.md)。
+
+### 在 Codex 单独启停设备
+
+先看 `list_models` 的 `lifecycle.standalone`。在 Windows 安装匹配的 eNSP 后调用
+`topo_lifecycle`，AR 与 WLAN 还需 VirtualBox。例如只启动名为 AP1 的设备，查询或关闭时
+保留同一 `devices` 列表，将 `action` 改为 `status` 或 `stop`。省略列表将选中整个拓扑。
+
+```json
+{"path":"D:/lab/campus.topo","action":"start","devices":["AP1"],"timeout":120}
 ```
 
 - 已有克隆时按 `*_Clone_<deviceId>` 匹配并复用。没有克隆时，仅在显式指定
   `devices` 的 `start` 请求中创建独立实例。传 `auto_create:false` 可以禁用创建。
-- 支持的本地备份来自 eNSP 1.3.00.100。每台独立实例初始占用约 150 MB，使用 NAT，
+- S5700、S3700、USG5500 和旧 Router 使用本机模拟器，`mode=native`，支持独立控制台。
+  停止会结束该实例的进程，重要配置请先在设备内保存。这些实例不接入画布，旧 Router 和 USG5500 不参与独立转发。
+- USG5500 启动前需确保 TCP 80、10198 与指定的 console 端口空闲。运行期间独占保留
+  TCP 80，不提供 Web 服务。已有服务占用时会拒绝启动，不会结束其他服务。
+- 支持的本地备份来自 eNSP 1.3.00.100。每台 VirtualBox 独立实例使用私有磁盘及 NAT，
   控制和 console 端口仅绑定本机。其他镜像布局、非默认板卡或不支持的型号不会自动创建。
 - 独立实例的 `created` 表示本次创建，`vrpReady` 表示 VRP 提示符已经响应。
   `completed=false` 时先看 `bootPhase`、`stateAfter` 和 `hint`。等待超时后可查询
   `status`，就绪后重复 `start` 同步 `bootmode`，不会重复创建。
 - 启动完成后用 `device_exec` 执行 `display version`。结束时将动作改为 `stop`，
-  独立实例通过释放控制通道关机，保留磁盘供下次复用。必要时确认后再调用 `hard_stop`。
+  独立 VirtualBox 实例通过释放控制通道关机，保留磁盘供下次复用。必要时确认后再调用 `hard_stop`。
   详见[独立启动的限制与实测记录](docs/FIRST_BOOT.md)。
 
 `virtualbox_power` 面向已经由 eNSP 注册的克隆机。它支持 `status`、`start`、
@@ -263,7 +287,7 @@ GB18030。接口与线型校验不替代真实设备的启动和连通性验收�
 `vm_names` 或 `name_prefix`。返回结果包含 `stateBefore` 和 `stateAfter`，
 并始终拒绝操作 `*_Base` 基机模板。
 `stop` 会在 ACPI 请求后轮询实际状态，超时仍运行时返回 `hint`，提示确认后使用
-`hard_stop`。独立 AR 实例启动需要串口初始化，请始终使用 `topo_lifecycle`。
+`hard_stop`。独立实例启动需要串口初始化，请始终使用 `topo_lifecycle`。
 
 `topo_add_cards` 和 `topo_remove_cards` 面向 XML 使用 `slot id` 和
 `slotIndex/cardIndex/interfaceIndex` 的 card 格式设备，例如 CE6800、CE12800、

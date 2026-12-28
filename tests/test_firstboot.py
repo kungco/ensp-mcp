@@ -42,7 +42,7 @@ class FirstBootTests(unittest.TestCase):
             for action in ("status", "stop", "hard_stop"):
                 result = self.invoke(action, devices=["R1"])
                 self.assertEqual(result["devices"][0]["state"], "unregistered")
-            for params in ({}, {"devices": ["R1"], "auto_create": False}, {"devices": ["SW"]},
+            for params in ({}, {"devices": ["R1"], "auto_create": False},
                            {"devices": ["R1", "r1"]}, {"devices": ["R1"], "host": "remote"}):
                 self.assertFalse(self.invoke(**params)["ok"])
             manage.assert_not_called()

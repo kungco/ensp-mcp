@@ -1,4 +1,4 @@
-"""Drive one private AR2220 clone. The guest requires a persistent control connection.
+"""Drive one private AR or WLAN guest with a persistent control connection.
 
 Protocol reference: https://github.com/yaoyaoming485-creator/ensp-mcp
 Only the local, per-VM forwarded port is contacted. No LAN discovery.
@@ -12,8 +12,11 @@ import re
 import socket
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
+
+from . import wire
 
 LOOPBACK = "127.0.0.1"
 GUEST_IP = "10.0.2.15"
@@ -108,10 +111,13 @@ def console_ready(port: int) -> bool:
         return False
 
 
-def supervise(folder: Path, device_id: str, port: int, console: int, token: str) -> None:
+def supervise(folder: Path, device_id: str, port: int, console: int, token: str, path: str) -> None:
+    network = wire.key(path) if path else None
+    stop = threading.Event()
+    worker = None
     def report(phase: str, error: str = "") -> None:
         tmp = folder / f"{token}.tmp"
-        tmp.write_text(json.dumps(dict(token=token, phase=phase, error=error)), encoding="utf8")
+        tmp.write_text(json.dumps(dict(token=token, phase=phase, error=error, network=network)), encoding="utf8")
         for attempt in range(5):
             try:
                 os.replace(tmp, folder / "runtime.json")
@@ -150,12 +156,18 @@ def supervise(folder: Path, device_id: str, port: int, console: int, token: str)
                     if console_ready(console):
                         ready = True
                         report("ready")
+                        if path:
+                            worker = threading.Thread(target=wire.run, args=(path, stop), daemon=True)
+                            worker.start()
         report("closed")
     except Exception as exc:
         report("error", str(exc))
     finally:
+        stop.set()
+        if worker is not None:
+            worker.join(timeout=2)
         (folder / f"{token}.stop").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    supervise(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
+    supervise(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6])

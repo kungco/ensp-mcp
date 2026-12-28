@@ -120,8 +120,12 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             return payload
 
                         self.assertEqual((await call('list_models', {}))['count'], 43)
+                        ap = await call('list_models', {'model': 'AP2010'})
+                        self.assertTrue(ap['model']['lifecycle']['standalone'])
                         await call('topo_create', {'path':topo})
                         await call('topo_add_devices', {'path':topo, 'devices':[{'model':'S5700','name':'Core'}, {'model':'PC','name':'PC1'}]})
+                        pc = await call('topo_lifecycle', {'path':topo, 'action':'start', 'devices':['PC1']}, ok=False)
+                        self.assertFalse(pc['completed'])
                         await call('topo_connect', {'path':topo, 'links':[{'from':'Core','to':'PC1'}]})
                         edited = await call('topo_edit', {'path':topo, 'devices':[{'name':'PC1','x':200}],
                             'links':[{'match':{'from':'Core','to':'PC1'},'set':{'fromPort':1}}]})
